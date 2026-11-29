@@ -61,9 +61,9 @@ internal data class LibraryCounts(
 class LibraryViewModel
     @Inject
     constructor(
-        playlistRepository: PlaylistRepository,
-        likedVideosRepository: LikedVideosRepository,
-        viewHistory: ViewHistory,
+        private val playlistRepository: PlaylistRepository,
+        private val likedVideosRepository: LikedVideosRepository,
+        private val viewHistory: ViewHistory,
         videoDownloadManager: VideoDownloadManager,
         musicDownloadManager: MusicDownloadManager,
         shortsContentFilter: ShortsContentFilter,
@@ -95,6 +95,29 @@ class LibraryViewModel
             viewModelScope.launch { recapReadiness.markShown(period) }
         }
 
+        internal fun removeHistoryVideo(videoId: String) {
+            viewModelScope.launch { viewHistory.clearVideoHistory(videoId) }
+        }
+
+        internal fun removeWatchLaterVideo(videoId: String) {
+            viewModelScope.launch { playlistRepository.removeFromWatchLater(videoId) }
+        }
+
+        internal fun unlikeVideo(videoId: String) {
+            viewModelScope.launch { likedVideosRepository.removeLikeState(videoId) }
+        }
+
+        internal fun deletePlaylist(playlistId: String) {
+            viewModelScope.launch { playlistRepository.deletePlaylist(playlistId) }
+        }
+
+        internal fun renamePlaylist(
+            playlistId: String,
+            name: String,
+        ) {
+            viewModelScope.launch { playlistRepository.updatePlaylistName(playlistId, name) }
+        }
+
         private fun <T> Flow<T>.shared(): StateFlow<T?> {
             val upstream: Flow<T?> = this
             return upstream
@@ -110,6 +133,11 @@ class LibraryViewModel
                 .shared()
         private val allMusicPlaylists =
             combine(playlistRepository.getMusicPlaylistsFlow(), playlistOrder) { playlists, order -> playlists.sortedFor(order) }
+                .shared()
+        internal val ownedMusicPlaylistIds =
+            playlistRepository
+                .getUserCreatedMusicPlaylistsFlow()
+                .map { playlists -> playlists.mapTo(HashSet()) { it.id } }
                 .shared()
         private val allWatchLater = playlistRepository.getVideoOnlyWatchLaterFlow().shared()
         private val allSavedShorts = playlistRepository.getVideoOnlySavedShortsFlow().shared()

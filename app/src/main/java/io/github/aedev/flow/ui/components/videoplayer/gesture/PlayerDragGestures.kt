@@ -53,6 +53,7 @@ private fun resistedTravel(
 internal fun Modifier.playerDragGestures(
     currentPosition: State<() -> Long>,
     duration: State<Long>,
+    isSpeedBoostActive: State<Boolean>,
     scope: CoroutineScope,
     isFullscreen: State<Boolean>,
     onBrightnessChange: State<(Float) -> Unit>,
@@ -499,11 +500,11 @@ internal fun Modifier.playerDragGestures(
                 onAxisAccepted = { axis ->
                     when (axis) {
                         PlayerDragAxis.HORIZONTAL -> {
-                            currentSeekSwipeGesturesEnabled &&
-                                currentDuration > 0L &&
-                                !EnhancedPlayerManager
-                                    .getInstance()
-                                    .playerState.value.isSeekLocked
+                            shouldAcceptHorizontalSeekDrag(
+                                isSpeedBoostActive = isSpeedBoostActive.value,
+                                seekSwipeGesturesEnabled = currentSeekSwipeGesturesEnabled,
+                                durationMs = currentDuration,
+                            )
                         }
 
                         PlayerDragAxis.VERTICAL -> {

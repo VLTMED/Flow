@@ -48,7 +48,9 @@ import io.github.aedev.flow.R
 import io.github.aedev.flow.data.audio.eq.EqualizerRepository
 import io.github.aedev.flow.data.download.DownloadUtil
 import io.github.aedev.flow.data.download.LegacySongDownloads
+import io.github.aedev.flow.data.local.AudioCodecPreference
 import io.github.aedev.flow.data.local.BufferProfile
+import io.github.aedev.flow.data.local.MusicAudioQuality
 import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.local.QueuePersistence
 import io.github.aedev.flow.data.localmedia.LocalLyricsReader
@@ -366,11 +368,18 @@ class Media3MusicService : MediaLibraryService() {
             }
         }
         lifecycleScope.launch {
-            var lastQuality: io.github.aedev.flow.data.local.MusicAudioQuality? = null
-            prefs.musicAudioQuality.collect { quality ->
-                val previous = lastQuality
-                lastQuality = quality
-                if (previous != null && previous != quality) {
+            var lastAudioSettings: MusicAudioSettings? = null
+            combine(
+                prefs.musicAudioQuality,
+                prefs.audioCodecPreference,
+                prefs.musicAudioFormatItag,
+                prefs.preferredAudioLanguage,
+            ) { quality, codec, itag, language ->
+                MusicAudioSettings(quality, codec, itag, language)
+            }.distinctUntilChanged().collect { audioSettings ->
+                val previous = lastAudioSettings
+                lastAudioSettings = audioSettings
+                if (previous != null && previous != audioSettings) {
                     applyMusicQualityChange()
                 }
             }
@@ -2128,3 +2137,10 @@ class Media3MusicService : MediaLibraryService() {
         }
     }
 }
+
+private data class MusicAudioSettings(
+    val quality: MusicAudioQuality,
+    val codec: AudioCodecPreference,
+    val itag: Int,
+    val preferredLanguage: String,
+)

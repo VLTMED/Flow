@@ -17,7 +17,20 @@ internal object BufferIndex {
         SettingEntry(key = "buffer.start", title = R.string.settings_buffer_start, destination = page, revealVia = CUSTOM_PROFILE_ROW)
     val rebuffer =
         SettingEntry(key = "buffer.rebuffer", title = R.string.settings_buffer_rebuffer, destination = page, revealVia = CUSTOM_PROFILE_ROW)
-
+    val backBuffer =
+        SettingEntry(
+            key = "buffer.back",
+            title = R.string.settings_buffer_back,
+            summary = R.string.buffer_back_buffer_desc,
+            destination = page,
+        )
+    val memory =
+        SettingEntry(
+            key = "buffer.memory",
+            title = R.string.buffer_memory_target,
+            summary = R.string.buffer_memory_desc,
+            destination = page,
+        )
     val cacheSize =
         SettingEntry(
             key = "buffer.cache_size",
@@ -26,7 +39,6 @@ internal object BufferIndex {
             keywords = R.string.settings_keywords_cache,
             destination = page,
         )
-
     val diskReadAhead =
         SettingEntry(
             key = "buffer.disk_read_ahead",
@@ -42,5 +54,16 @@ internal object BufferIndex {
             destination = page,
         )
 
-    val all = listOf(profile, minBuffer, maxBuffer, startBuffer, rebuffer, diskReadAhead, diskReadAheadUnmeteredOnly, cacheSize)
+    val all = listOf(
+        profile,
+        minBuffer,
+        maxBuffer,
+        startBuffer,
+        rebuffer,
+        backBuffer,
+        memory,
+        diskReadAhead,
+        diskReadAheadUnmeteredOnly,
+        cacheSize,
+    )
 }

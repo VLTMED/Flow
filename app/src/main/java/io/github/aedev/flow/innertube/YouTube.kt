@@ -28,6 +28,8 @@ import io.github.aedev.flow.innertube.models.YouTubeClient.Companion.ANDROID_MUS
 import io.github.aedev.flow.innertube.models.YouTubeClient.Companion.WEB
 import io.github.aedev.flow.innertube.models.YouTubeClient.Companion.WEB_REMIX
 import io.github.aedev.flow.innertube.models.YouTubeLocale
+import io.github.aedev.flow.player.error.Safe403Client
+import io.github.aedev.flow.player.stream.Safe403FallbackCapture
 import io.github.aedev.flow.innertube.models.body.BrowseBody
 import io.github.aedev.flow.innertube.models.getContinuation
 import io.github.aedev.flow.innertube.models.getItems
@@ -143,6 +145,7 @@ import io.github.aedev.flow.utils.relativedate.RelativeUploadDateParser
 import io.ktor.client.call.body
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -2214,8 +2217,18 @@ object YouTube {
         localeOverride: YouTubeLocale? = null,
         apiUrl: String? = null,
     ): Result<PlayerResponse> =
-        runCatching {
-            innerTube.player(client, videoId, playlistId, signatureTimestamp, poToken, localeOverride, apiUrl).parsedBody<PlayerResponse>()
+        try {
+            Result.success(
+                innerTube
+                    .player(client, videoId, playlistId, signatureTimestamp, poToken, localeOverride, apiUrl)
+                    .parsedBody<PlayerResponse>(),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            Safe403FallbackCapture.capture(failure, safe403ClientHint(client))
+            Result.failure(failure)
+        }
         }
 
     suspend fun playerWeb(
@@ -2228,11 +2241,22 @@ object YouTube {
         reloadToken: String? = null,
         client: YouTubeClient = YouTubeClient.WEB,
     ): Result<PlayerResponse> =
-        runCatching {
-            innerTube
-                .playerWeb(videoId, signatureTimestamp, poToken, visitorData, locale, cpn, reloadToken, webClients.live(client))
-                .parsedBody<PlayerResponse>()
+        try {
+            Result.success(
+                innerTube
+                    .playerWeb(videoId, signatureTimestamp, poToken, visitorData, locale, cpn, reloadToken, webClients.live(client))
+                    .parsedBody<PlayerResponse>(),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            Safe403FallbackCapture.capture(failure, safe403ClientHint(client))
+            Result.failure(failure)
         }
+        }
+
+    private fun safe403ClientHint(client: YouTubeClient): Safe403Client =
+        Safe403Client.values().firstOrNull { it.name == client.clientName } ?: Safe403Client.UNKNOWN
 
     /**
      * The creator-declared category for [videoId].

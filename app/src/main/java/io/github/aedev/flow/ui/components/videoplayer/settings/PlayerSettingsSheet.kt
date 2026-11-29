@@ -40,6 +40,7 @@ fun SettingsMenuDialog(
     initialPage: PlayerSettingsPage = PlayerSettingsPage.Main,
     onQualitySelected: (QualityOption) -> Unit = {},
     onAudioTrackSelected: (Int) -> Unit = {},
+    onAudioQualitySelected: (Int) -> Unit = {},
     onSpeedSelected: (Float) -> Unit = {},
     selectedSubtitleUrl: String? = null,
     onSubtitleSelected: (Int) -> Unit = {},
@@ -63,6 +64,14 @@ fun SettingsMenuDialog(
     onSphericalMotionToggle: (Boolean) -> Unit = {},
     sphericalDragSpeed: Float? = null,
     onSphericalDragSpeedSelected: (Float) -> Unit = {},
+    qualityLongPressAudioTracksEnabled: Boolean = true,
+    onQualityLongPressAudioTracksToggle: (Boolean) -> Unit = {},
+    edgeScrimDisabled: Boolean = false,
+    onEdgeScrimDisabledToggle: (Boolean) -> Unit = {},
+    hideCenterTransportControls: Boolean = false,
+    onHideCenterTransportControlsToggle: (Boolean) -> Unit = {},
+    miniPlayerLeftAligned: Boolean = true,
+    onMiniPlayerLeftAlignedToggle: (Boolean) -> Unit = {},
     onCastClick: () -> Unit = {},
     onPipClick: () -> Unit = {},
     onSleepTimerClick: () -> Unit = {},
@@ -153,6 +162,16 @@ fun SettingsMenuDialog(
                         autoplayEnabled = autoplayEnabled,
                         subtitlesEnabled = subtitlesEnabled,
                         ambientModeEnabled = ambientModeEnabled,
+                        ambientGlowEnabled = ambientGlowEnabled,
+                        onAmbientGlowToggle = onAmbientGlowToggle,
+                        qualityLongPressAudioTracksEnabled = qualityLongPressAudioTracksEnabled,
+                        onQualityLongPressAudioTracksToggle = onQualityLongPressAudioTracksToggle,
+                        edgeScrimDisabled = edgeScrimDisabled,
+                        onEdgeScrimDisabledToggle = onEdgeScrimDisabledToggle,
+                        hideCenterTransportControls = hideCenterTransportControls,
+                        onHideCenterTransportControlsToggle = onHideCenterTransportControlsToggle,
+                        miniPlayerLeftAligned = miniPlayerLeftAligned,
+                        onMiniPlayerLeftAlignedToggle = onMiniPlayerLeftAlignedToggle,
                         onNavigateToPage = { currentPage = it },
                         onShowSubtitleStyle = {
                             subtitleStyleReturnPage = PlayerSettingsPage.Main
@@ -168,8 +187,6 @@ fun SettingsMenuDialog(
                         onVolumeNormalizationToggle = onVolumeNormalizationToggle,
                         onStableVolumeToggle = onStableVolumeToggle,
                         onAmbientModeToggle = onAmbientModeToggle,
-                        ambientGlowEnabled = ambientGlowEnabled,
-                        onAmbientGlowToggle = onAmbientGlowToggle,
                         sponsorBlockSegmentCount = sponsorBlockSegmentCount,
                         sponsorBlockOffForVideo = sponsorBlockOffForVideo,
                         onSponsorBlockToggle = onSponsorBlockToggle,
@@ -189,10 +206,14 @@ fun SettingsMenuDialog(
                         currentQuality = playerState.currentQuality,
                         currentQualityKey = playerState.currentQualityKey,
                         useGroupedQualitySelector = useGroupedQualitySelector,
-                        highFrameRateHidden = highFrameRateHidden,
+                        availableAudioQualities = playerState.availableAudioQualities,
+                        currentAudioQuality = playerState.currentAudioQuality,
+                        showAudioQualityTabs = true,
                         onQualitySelected = {
                             onQualitySelected(it)
-                            sheetState.dismiss()
+                        },
+                        onAudioQualitySelected = {
+                            onAudioQualitySelected(it)
                         },
                     )
                 }

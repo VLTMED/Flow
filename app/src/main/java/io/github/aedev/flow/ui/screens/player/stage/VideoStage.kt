@@ -152,6 +152,7 @@ internal fun VideoStage(
                 .videoPlayerControls(
                     isSpeedBoostActive = screenState.isSpeedBoostActive,
                     onSpeedBoostChange = { screenState.isSpeedBoostActive = it },
+                    onSpeedBoostSpeedChange = { screenState.speedBoostSpeed = it },
                     showControls = screenState.showControls,
                     onShowControlsChange = { screenState.showControls = it },
                     onShowSeekBackChange = { shown ->
@@ -224,6 +225,7 @@ internal fun VideoStage(
                     onMoreVideosDrag = { offsetPx -> screenState.moreVideosDragY = offsetPx },
                     isSeekForwardActive = screenState.showSeekForwardAnimation,
                     isSeekBackActive = screenState.showSeekBackAnimation,
+                    hideCenterTransportControls = prefs.hideCenterTransportControls,
                     onTapWindowChange = { screenState.isTapWindowOpen = it },
                     // A drag on a 360 video looks around instead.
                     dragGesturesEnabled = !spherical,

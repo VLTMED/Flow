@@ -64,6 +64,8 @@ internal class VideoPlayerPreferencesState(
     val adaptivePlayerSizeEnabled: Boolean,
     val idleProgressBar: IdleProgressBar,
     val playerScrollAwayEnabled: Boolean,
+    val miniPlayerLeftAligned: Boolean,
+    val hideCenterTransportControls: Boolean,
     val groupedQualitySelectorEnabled: Boolean,
     val lockModeEnabled: Boolean,
     val commentsEnabled: Boolean,
@@ -119,6 +121,8 @@ internal fun rememberVideoPlayerPreferences(context: Context): VideoPlayerPrefer
     val adaptivePlayerSizeEnabled by playerPreferences.adaptivePlayerSizeEnabled.collectAsState(initial = true)
     val idleProgressBar by playerPreferences.idleProgressBar.collectAsState(initial = IdleProgressBar.ON_VIDEO)
     val playerScrollAwayEnabled by playerPreferences.playerScrollAwayEnabled.collectAsState(initial = false)
+    val miniPlayerLeftAligned by playerPreferences.miniPlayerLeftAligned.collectAsState(initial = true)
+    val hideCenterTransportControls by playerPreferences.overlayHideCenterTransportControls.collectAsState(initial = false)
     val groupedQualitySelectorEnabled by playerPreferences.groupedQualitySelectorEnabled.collectAsState(initial = false)
     val lockModeEnabled by playerPreferences.overlayLockModeEnabled.collectAsState(initial = false)
     val commentsEnabled by playerPreferences.commentsEnabled.collectAsState(initial = true)
@@ -174,6 +178,8 @@ internal fun rememberVideoPlayerPreferences(context: Context): VideoPlayerPrefer
         adaptivePlayerSizeEnabled = adaptivePlayerSizeEnabled,
         idleProgressBar = idleProgressBar,
         playerScrollAwayEnabled = playerScrollAwayEnabled,
+        miniPlayerLeftAligned = miniPlayerLeftAligned,
+        hideCenterTransportControls = hideCenterTransportControls,
         groupedQualitySelectorEnabled = groupedQualitySelectorEnabled,
         lockModeEnabled = lockModeEnabled,
         commentsEnabled = commentsEnabled,

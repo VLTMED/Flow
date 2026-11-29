@@ -1,37 +1,35 @@
 package io.github.aedev.flow.ui.screens.settings.playback
 
+import android.app.ActivityManager
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aedev.flow.R
 import io.github.aedev.flow.data.local.BufferProfile
-import io.github.aedev.flow.player.cache.DiskReadAheadPolicy
 import io.github.aedev.flow.player.config.PlayerConfig
+import io.github.aedev.flow.player.config.VideoBufferDurationBudget
+import io.github.aedev.flow.player.config.VideoBufferMemoryBudget
 import io.github.aedev.flow.ui.components.settings.SettingEntry
-import io.github.aedev.flow.ui.components.settings.SettingsFootnote
 import io.github.aedev.flow.ui.components.settings.SettingsGroupScope
 import io.github.aedev.flow.ui.components.settings.SettingsPage
+import io.github.aedev.flow.ui.components.settings.info
 import io.github.aedev.flow.ui.components.settings.SettingsTarget
-import io.github.aedev.flow.ui.components.settings.nav
 import io.github.aedev.flow.ui.components.settings.option
 import io.github.aedev.flow.ui.components.settings.slider
-import io.github.aedev.flow.ui.components.settings.switch
 import io.github.aedev.flow.ui.screens.settings.index.BufferIndex
-import io.github.aedev.flow.ui.screens.settings.index.DownloadsIndex
 import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val MS_PER_SECOND = 1000f
+private const val MEMORY_SLIDER_STEP_MB = 8
 private val PresetProfiles = listOf(BufferProfile.STABLE, BufferProfile.AGGRESSIVE, BufferProfile.DATASAVER)
 
-// The ranges end where the player's caps do, so a slider never offers a value it would ignore (#1438).
-private val MinBufferRange = 1_000..PlayerConfig.MAX_SAFE_MAIN_MIN_BUFFER_MS
-private val MaxBufferRange = 30_000..PlayerConfig.MAX_SAFE_MAIN_BUFFER_MS
-
-/** How much video the player holds ahead: a preset, or the four durations set by hand. */
+/** Forward buffering, retained back-buffer and the RAM target for the main video player. */
 @Composable
 internal fun BufferSettingsScreen(
     onBack: (() -> Unit)?,
@@ -44,9 +42,71 @@ internal fun BufferSettingsScreen(
     val maxBuffer by viewModel.maxBufferMs.collectAsStateWithLifecycle()
     val startBuffer by viewModel.startBufferMs.collectAsStateWithLifecycle()
     val rebuffer by viewModel.rebufferMs.collectAsStateWithLifecycle()
-    val profileLabels = BufferProfile.entries.associateWith { profileLabel(it) }
-    val readAheadMinutes by viewModel.diskReadAheadMinutes.collectAsStateWithLifecycle()
-    val readAheadLabels = DiskReadAheadPolicy.OPTIONS_MINUTES.associateWith { readAheadLabel(it) }
+    val memoryBudgetMb by viewModel.videoBufferMemoryMb.collectAsStateWithLifecycle()
+    val backBufferMs by viewModel.videoBackBufferMs.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val activityManager = remember(context) { context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }
+    val runtimeMaxMemoryBytes = remember { Runtime.getRuntime().maxMemory() }
+    val resolvedMemoryBudget =
+        remember(memoryBudgetMb, activityManager?.memoryClass, activityManager?.isLowRamDevice, runtimeMaxMemoryBytes) {
+            VideoBufferMemoryBudget.resolve(
+                memoryClassMb = activityManager?.memoryClass ?: 256,
+                isLowRamDevice = activityManager?.isLowRamDevice == true,
+                requestedMemoryMb = memoryBudgetMb,
+                runtimeMaxMemoryBytes = runtimeMaxMemoryBytes,
+            )
+        }
+    val resolvedBufferDurationBudget =
+        remember(resolvedMemoryBudget, minBuffer, maxBuffer, startBuffer, rebuffer) {
+            VideoBufferDurationBudget.resolve(
+                memoryBudget = resolvedMemoryBudget,
+                minBufferMs = minBuffer,
+                maxForwardBufferMs = maxBuffer,
+                bufferForPlaybackMs = startBuffer,
+                bufferForRebufferMs = rebuffer,
+            )
+        }
+    val effectiveBackBufferMs = VideoBufferMemoryBudget.effectiveBackBufferMs(resolvedMemoryBudget, backBufferMs)
+    val forwardBufferAppliedTitle = stringResource(R.string.buffer_forward_buffer_applied_title)
+    val forwardBufferAppliedValue =
+        stringResource(
+            R.string.buffer_forward_buffer_applied_value,
+            secondsText(maxBuffer),
+            secondsText(resolvedBufferDurationBudget.durations.minMs),
+        )
+    val backBufferAppliedTitle = stringResource(R.string.buffer_back_buffer_applied_title)
+    val backBufferAppliedValue =
+        stringResource(
+            R.string.buffer_back_buffer_applied_value,
+            secondsText(backBufferMs),
+            secondsText(effectiveBackBufferMs),
+        )
+    val memoryAppliedTitle = stringResource(R.string.buffer_memory_applied_title)
+    val requestedMemoryValue =
+        if (memoryBudgetMb <= 0) {
+            stringResource(R.string.buffer_memory_device_default, resolvedMemoryBudget.defaultMegabytes)
+        } else {
+            stringResource(
+                R.string.buffer_memory_megabytes,
+                memoryBudgetMb.coerceIn(0, PlayerConfig.MAX_SELECTABLE_MAIN_TARGET_BUFFER_MIB),
+            )
+        }
+    val memoryAppliedValue =
+        stringResource(
+            R.string.buffer_memory_applied_value,
+            requestedMemoryValue,
+            resolvedMemoryBudget.targetMegabytes,
+            resolvedMemoryBudget.capMegabytes,
+            resolvedMemoryBudget.processHeapMaxMegabytes,
+        )
+    val profileLabels =
+        mapOf(
+            BufferProfile.STABLE to profileLabel(BufferProfile.STABLE),
+            BufferProfile.AGGRESSIVE to profileLabel(BufferProfile.AGGRESSIVE),
+            BufferProfile.DATASAVER to profileLabel(BufferProfile.DATASAVER),
+            BufferProfile.CUSTOM to profileLabel(BufferProfile.CUSTOM),
+        )
 
     SettingsPage(
         title = stringResource(R.string.buffer_settings_title),
@@ -73,35 +133,63 @@ internal fun BufferSettingsScreen(
                 onClick = { viewModel.setProfile(BufferProfile.CUSTOM) },
             )
             if (profile == BufferProfile.CUSTOM) {
-                millisSlider(BufferIndex.minBuffer, minBuffer, MinBufferRange, 1_000, viewModel::setMinBuffer)
-                millisSlider(BufferIndex.maxBuffer, maxBuffer, MaxBufferRange, 5_000, viewModel::setMaxBuffer)
+                millisSlider(
+                    BufferIndex.maxBuffer,
+                    maxBuffer,
+                    PlayerConfig.MIN_SELECTABLE_MAIN_BUFFER_MS..PlayerConfig.MAX_SAFE_MAIN_BUFFER_MS,
+                    5_000,
+                    viewModel::setMaxBuffer,
+                )
                 millisSlider(BufferIndex.startBuffer, startBuffer, 500..5_000, 500, viewModel::setStartBuffer)
                 millisSlider(BufferIndex.rebuffer, rebuffer, 1_000..10_000, 500, viewModel::setRebuffer)
             }
         }
-        if (profile == BufferProfile.CUSTOM) {
-            item("buffer.custom.memory") { SettingsFootnote(stringResource(R.string.buffer_long_memory_note)) }
-        }
-        group(key = BufferIndex.diskReadAhead.key, header = R.string.disk_read_ahead_title, footer = R.string.disk_read_ahead_footer) {
-            DiskReadAheadPolicy.OPTIONS_MINUTES.forEach { minutes ->
-                option(
-                    key = "buffer.disk_read_ahead.$minutes",
-                    label = readAheadLabels.getValue(minutes),
-                    selected = readAheadMinutes == minutes,
-                    onClick = { viewModel.setDiskReadAheadMinutes(minutes) },
-                )
-            }
-            switch(
-                entry = BufferIndex.diskReadAheadUnmeteredOnly,
-                state = viewModel.diskReadAheadUnmeteredOnly,
-                onCheckedChange = viewModel::setDiskReadAheadUnmeteredOnly,
-                enabled = readAheadMinutes != DiskReadAheadPolicy.OFF,
+        group(
+            key = "buffer.forward.group",
+            header = R.string.buffer_forward_buffer_header,
+            footer = R.string.buffer_forward_buffer_desc,
+        ) {
+            info(
+                key = "buffer.forward.effective",
+                title = forwardBufferAppliedTitle,
+                value = forwardBufferAppliedValue,
             )
         }
-        group(key = "buffer.cache") {
-            nav(BufferIndex.cacheSize, onClick = { onNavigate(DownloadsIndex.videoCache.target) })
+        group(
+            key = "buffer.back.group",
+            header = R.string.buffer_back_buffer_header,
+        ) {
+            millisSlider(
+                entry = BufferIndex.backBuffer,
+                valueMs = backBufferMs,
+                range = 0..PlayerConfig.MAX_SAFE_BACK_BUFFER_DURATION_MS,
+                stepMs = 5_000,
+                onCommit = viewModel::setVideoBackBufferMs,
+            )
+            info(
+                key = "buffer.back.effective",
+                title = backBufferAppliedTitle,
+                value = backBufferAppliedValue,
+            )
         }
-        item("buffer.restart") { SettingsFootnote(stringResource(R.string.cache_size_applies_on_restart)) }
+        group(
+            key = "buffer.memory.group",
+            header = R.string.buffer_memory_header,
+            footer = R.string.buffer_memory_desc,
+        ) {
+            memorySlider(
+                entry = BufferIndex.memory,
+                requestedMb = memoryBudgetMb,
+                effectiveDefaultMb = resolvedMemoryBudget.defaultMegabytes,
+                maximumSelectableMb = PlayerConfig.MAX_SELECTABLE_MAIN_TARGET_BUFFER_MIB,
+                onCommit = viewModel::setVideoBufferMemoryMb,
+            )
+            info(
+                key = "buffer.memory.effective",
+                title = memoryAppliedTitle,
+                value = memoryAppliedValue,
+            )
+        }
     }
 }
 
@@ -116,20 +204,45 @@ private fun SettingsGroupScope.millisSlider(
     value = valueMs.coerceIn(range).toFloat(),
     onValueCommitted = { committed -> onCommit(((committed / stepMs).roundToInt() * stepMs).coerceIn(range)) },
     valueRange = range.first.toFloat()..range.last.toFloat(),
-    steps = (range.last - range.first) / stepMs - 1,
+    steps = ((range.last - range.first) / stepMs - 1).coerceAtLeast(0),
     valueLabel = { stringResource(R.string.settings_seconds_value, secondsText(it.roundToInt())) },
+)
+
+private fun SettingsGroupScope.memorySlider(
+    entry: SettingEntry,
+    requestedMb: Int,
+    effectiveDefaultMb: Int,
+    maximumSelectableMb: Int,
+    onCommit: (Int) -> Unit,
+) = slider(
+    entry = entry,
+    value = requestedMb.coerceIn(0, maximumSelectableMb).toFloat(),
+    onValueCommitted = { rawValue ->
+        val selectedMb = rawValue.roundToInt()
+        val steppedMb =
+            if (selectedMb == 0) {
+                0
+            } else if (selectedMb >= maximumSelectableMb - MEMORY_SLIDER_STEP_MB / 2) {
+                maximumSelectableMb
+            } else {
+                ((selectedMb.toFloat() / MEMORY_SLIDER_STEP_MB).roundToInt() * MEMORY_SLIDER_STEP_MB)
+            }
+        onCommit(steppedMb.coerceIn(0, maximumSelectableMb))
+    },
+    valueRange = 0f..maximumSelectableMb.toFloat(),
+    steps = (maximumSelectableMb / MEMORY_SLIDER_STEP_MB - 1).coerceAtLeast(0),
+    valueLabel = { rawValue ->
+        val selectedMb = rawValue.roundToInt()
+        if (selectedMb == 0) {
+            stringResource(R.string.buffer_memory_default_value, effectiveDefaultMb)
+        } else {
+            stringResource(R.string.buffer_memory_megabytes, selectedMb)
+        }
+    },
 )
 
 private fun secondsText(ms: Int): String =
     String.format(Locale.getDefault(), "%.1f", ms / MS_PER_SECOND).removeSuffix(".0").removeSuffix(",0")
-
-@Composable
-private fun readAheadLabel(minutes: Int): String =
-    when (minutes) {
-        DiskReadAheadPolicy.OFF -> stringResource(R.string.off)
-        DiskReadAheadPolicy.WHOLE_VIDEO -> stringResource(R.string.disk_read_ahead_whole_video)
-        else -> pluralStringResource(R.plurals.disk_read_ahead_minutes, minutes, minutes)
-    }
 
 @Composable
 private fun profileLabel(profile: BufferProfile): Pair<String, String?> =

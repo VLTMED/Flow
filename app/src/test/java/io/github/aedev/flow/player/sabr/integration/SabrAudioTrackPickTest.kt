@@ -45,16 +45,28 @@ class SabrAudioTrackPickTest {
 
     @Test
     fun `the chosen dub is kept`() {
-        assertThat(SabrUrlResolver.selectBestAudio(audio, video, "ja.10")?.audioTrack?.id).isEqualTo("ja.10")
+        assertThat(
+            SabrUrlResolver.selectPreferredAudio(
+                audioFormats = audio,
+                selectedVideo = video,
+                preferredAudioTrackId = "ja.10",
+            )?.audioTrack?.id,
+        ).isEqualTo("ja.10")
     }
 
     @Test
     fun `no choice takes the original`() {
-        assertThat(SabrUrlResolver.selectBestAudio(audio, video)?.audioTrack?.id).isEqualTo("en-US.4")
+        assertThat(SabrUrlResolver.selectPreferredAudio(audio, video)?.audioTrack?.id).isEqualTo("en-US.4")
     }
 
     @Test
     fun `a choice the response no longer offers falls back to the original`() {
-        assertThat(SabrUrlResolver.selectBestAudio(audio, video, "fr.10")?.audioTrack?.id).isEqualTo("en-US.4")
+        assertThat(
+            SabrUrlResolver.selectPreferredAudio(
+                audioFormats = audio,
+                selectedVideo = video,
+                preferredAudioTrackId = "fr.10",
+            )?.audioTrack?.id,
+        ).isEqualTo("en-US.4")
     }
 }

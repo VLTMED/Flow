@@ -117,7 +117,10 @@ class YouTubeHttpDataSource private constructor(
                 transferStarted(dataSpec)
             }
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
-            if (e.responseCode == 403) logForbidden(dataSpec)
+            if (e.responseCode == 403) {
+                Safe403Capture.capture(e, dataSpec)
+                logForbidden(dataSpec)
+            }
             throw e
         }
     }

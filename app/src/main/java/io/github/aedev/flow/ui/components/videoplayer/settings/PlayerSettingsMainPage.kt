@@ -15,9 +15,10 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.WbTwilight
+import androidx.compose.material.icons.outlined.FormatAlignLeft
 import androidx.compose.material.icons.outlined.MoreTime
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.runtime.Composable
@@ -41,8 +42,8 @@ private const val PLAYBACK_ROWS = 3
 private const val AUDIO_ROWS = 1
 private const val CAPTION_ROWS = 2
 private const val OVERLAY_ROWS = 3
-private const val EFFECT_ROWS = 4
-private const val DISPLAY_ROWS = 2
+private const val EFFECT_ROWS = 3
+private const val DISPLAY_ROWS = 5
 
 @Composable
 internal fun PlayerSettingsMainPage(
@@ -50,6 +51,10 @@ internal fun PlayerSettingsMainPage(
     autoplayEnabled: Boolean,
     subtitlesEnabled: Boolean,
     ambientModeEnabled: Boolean,
+    ambientGlowEnabled: Boolean? = null,
+    onAmbientGlowToggle: (Boolean) -> Unit = {},
+    qualityLongPressAudioTracksEnabled: Boolean,
+    onQualityLongPressAudioTracksToggle: (Boolean) -> Unit,
     onNavigateToPage: (PlayerSettingsPage) -> Unit,
     onShowSubtitleStyle: () -> Unit,
     onCastClick: () -> Unit,
@@ -60,9 +65,12 @@ internal fun PlayerSettingsMainPage(
     onSkipSilenceToggle: (Boolean) -> Unit,
     onVolumeNormalizationToggle: (Boolean) -> Unit,
     onAmbientModeToggle: (Boolean) -> Unit,
-    onStableVolumeToggle: (Boolean) -> Unit = {},
-    ambientGlowEnabled: Boolean? = null,
-    onAmbientGlowToggle: (Boolean) -> Unit = {},
+    edgeScrimDisabled: Boolean,
+    onEdgeScrimDisabledToggle: (Boolean) -> Unit,
+    hideCenterTransportControls: Boolean,
+    onHideCenterTransportControlsToggle: (Boolean) -> Unit,
+    miniPlayerLeftAligned: Boolean,
+    onMiniPlayerLeftAlignedToggle: (Boolean) -> Unit,
     sponsorBlockSegmentCount: Int = 0,
     sponsorBlockOffForVideo: Boolean = false,
     onSponsorBlockToggle: (off: Boolean) -> Unit = {},
@@ -240,6 +248,7 @@ internal fun PlayerSettingsMainPage(
 
     val glowRows = if (ambientGlowEnabled != null) 1 else 0
     val sphericalRows = listOfNotNull(sphericalViewEnabled, sphericalMotionEnabled, sphericalDragSpeed).size
+    val sphericalViewRows = if (sphericalViewEnabled != null) 1 else 0
     val displayRows = DISPLAY_ROWS + glowRows + sphericalRows
     FlowSectionHeader(stringResource(R.string.player_settings_display))
     FlowRowGroup {
@@ -253,7 +262,7 @@ internal fun PlayerSettingsMainPage(
         )
         if (ambientGlowEnabled != null) {
             FlowSwitchRow(
-                leadingIcon = Icons.Filled.WbTwilight,
+                leadingIcon = Icons.Filled.Bedtime,
                 title = stringResource(R.string.player_settings_ambient_glow),
                 supportingText = stringResource(R.string.player_settings_ambient_glow_subtitle),
                 checked = ambientGlowEnabled,
@@ -267,7 +276,7 @@ internal fun PlayerSettingsMainPage(
                 title = stringResource(R.string.player_settings_spherical_view),
                 supportingText = stringResource(R.string.player_settings_spherical_view_summary),
                 checked = sphericalViewEnabled,
-                shape = flowRowGroupShape(1 + glowRows, displayRows),
+                shape = flowRowGroupShape(glowRows + 1, displayRows),
                 onCheckedChange = onSphericalViewToggle,
             )
         }
@@ -277,7 +286,7 @@ internal fun PlayerSettingsMainPage(
                 title = stringResource(R.string.player_settings_spherical_motion),
                 supportingText = stringResource(R.string.player_settings_spherical_motion_summary),
                 checked = sphericalMotionEnabled,
-                shape = flowRowGroupShape(glowRows + 2, displayRows),
+                shape = flowRowGroupShape(glowRows + sphericalViewRows + 1, displayRows),
                 onCheckedChange = onSphericalMotionToggle,
             )
         }
@@ -290,11 +299,37 @@ internal fun PlayerSettingsMainPage(
                 onClick = { onNavigateToPage(PlayerSettingsPage.SphericalDragSpeed) },
             )
         }
-        FlowNavRow(
-            leadingIcon = Icons.Filled.QueryStats,
-            title = stringResource(R.string.stats_for_nerds),
-            shape = flowRowGroupShape(displayRows - 1, displayRows),
-            onClick = onStatsForNerds,
+        FlowSwitchRow(
+            leadingIcon = Icons.Filled.AudioFile,
+            title = stringResource(R.string.player_quality_audio_tracks_long_press_title),
+            supportingText = stringResource(R.string.player_quality_audio_tracks_long_press_summary),
+            checked = qualityLongPressAudioTracksEnabled,
+            shape = flowRowGroupShape(glowRows + sphericalRows + 1, displayRows),
+            onCheckedChange = onQualityLongPressAudioTracksToggle,
+        )
+        FlowSwitchRow(
+            leadingIcon = Icons.Filled.Tune,
+            title = stringResource(R.string.player_settings_disable_shading),
+            supportingText = stringResource(R.string.player_settings_disable_shading_subtitle),
+            checked = edgeScrimDisabled,
+            shape = flowRowGroupShape(glowRows + sphericalRows + 2, displayRows),
+            onCheckedChange = onEdgeScrimDisabledToggle,
+        )
+        FlowSwitchRow(
+            leadingIcon = Icons.Outlined.VisibilityOff,
+            title = stringResource(R.string.player_settings_hide_center_controls),
+            supportingText = stringResource(R.string.player_settings_hide_center_controls_subtitle),
+            checked = hideCenterTransportControls,
+            shape = flowRowGroupShape(glowRows + sphericalRows + 3, displayRows),
+            onCheckedChange = onHideCenterTransportControlsToggle,
+        )
+        FlowSwitchRow(
+            leadingIcon = Icons.Outlined.FormatAlignLeft,
+            title = stringResource(R.string.mini_player_left_aligned),
+            supportingText = stringResource(R.string.mini_player_left_aligned_subtitle),
+            checked = miniPlayerLeftAligned,
+            shape = flowRowGroupShape(glowRows + sphericalRows + 4, displayRows),
+            onCheckedChange = onMiniPlayerLeftAlignedToggle,
         )
     }
 }

@@ -46,6 +46,8 @@ class PlayerFactory {
         val maxBufferMs: Int,
         val bufferForPlaybackMs: Int,
         val bufferRebufferMs: Int,
+        val videoBufferMemoryMb: Int,
+        val videoBackBufferMs: Int,
         val playDuringCalls: Boolean,
         val bandwidthSeeds: Map<Int, Long>,
     )
@@ -69,6 +71,10 @@ class PlayerFactory {
         if (cachedPrefs == null) cachedPrefs = readPrefs(context)
     }
 
+    fun invalidateCachedPreferences() {
+        cachedPrefs = null
+    }
+
     private suspend fun readPrefs(context: Context): CachedPrefs {
         val prefs = PlayerPreferences(context)
         return CachedPrefs(
@@ -77,6 +83,8 @@ class PlayerFactory {
             maxBufferMs = prefs.maxBufferMs.first(),
             bufferForPlaybackMs = prefs.bufferForPlaybackMs.first(),
             bufferRebufferMs = prefs.bufferForPlaybackAfterRebufferMs.first(),
+            videoBufferMemoryMb = prefs.videoBufferMemoryMb.first(),
+            videoBackBufferMs = prefs.videoBackBufferMs.first(),
             playDuringCalls = prefs.playDuringCalls.first(),
             bandwidthSeeds = freshSeeds(prefs),
         )
@@ -137,6 +145,8 @@ class PlayerFactory {
             maxMs = prefs.maxBufferMs,
             playbackMs = prefs.bufferForPlaybackMs,
             rebufferMs = prefs.bufferRebufferMs,
+            memoryBudgetMb = prefs.videoBufferMemoryMb,
+            backBufferMs = prefs.videoBackBufferMs,
         )
     }
 

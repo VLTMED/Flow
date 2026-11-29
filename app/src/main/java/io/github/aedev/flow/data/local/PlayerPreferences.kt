@@ -22,6 +22,8 @@ import io.github.aedev.flow.network.AppProxyConfig
 import io.github.aedev.flow.network.AppProxyType
 import io.github.aedev.flow.notification.UpcomingReminder
 import io.github.aedev.flow.player.stream.CaptionTrackResolver
+import io.github.aedev.flow.player.config.PlayerConfig
+import io.github.aedev.flow.player.quality.AudioRepresentationPreference
 import io.github.aedev.flow.ui.components.videoplayer.subtitle.SubtitleEdgeType
 import io.github.aedev.flow.ui.components.videoplayer.subtitle.SubtitleStyle
 import io.github.aedev.flow.utils.AppLanguageManager
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -47,6 +50,12 @@ internal fun resolveMigratedHideWatchedPreference(
     splitValue: Boolean?,
     legacyValue: Boolean?,
 ): Boolean = splitValue ?: legacyValue ?: false
+
+internal fun resolveMigratedOverlayPreference(
+    currentValue: Boolean?,
+    legacyValue: Boolean?,
+    defaultValue: Boolean,
+): Boolean = currentValue ?: legacyValue ?: defaultValue
 
 internal val Context.playerPreferencesDataStore: DataStore<Preferences> by safePreferencesDataStore(
     name = "player_preferences",
@@ -138,9 +147,16 @@ class PlayerPreferences(
         val MANUAL_PIP_BUTTON_ENABLED = booleanPreferencesKey("manual_pip_button_enabled")
         val VIDEO_VOLUME_NORMALIZATION = booleanPreferencesKey("video_volume_normalization")
         val VIDEO_STABLE_VOLUME = booleanPreferencesKey("video_stable_volume")
+        val VIDEO_BUFFER_MEMORY_MB = intPreferencesKey("video_buffer_memory_mb")
+        val VIDEO_BACK_BUFFER_MS = intPreferencesKey("video_back_buffer_ms")
 
         // Audio track preference
         val PREFERRED_AUDIO_LANGUAGE = stringPreferencesKey("preferred_audio_language")
+        val AUDIO_CODEC_PREFERENCE = stringPreferencesKey("audio_codec_preference")
+        val MUSIC_AUDIO_FORMAT_ITAG = intPreferencesKey("music_audio_format_itag")
+        val MANUAL_AUDIO_REPRESENTATION_CODEC = stringPreferencesKey("manual_audio_representation_codec")
+        val MANUAL_AUDIO_REPRESENTATION_BITRATE = intPreferencesKey("manual_audio_representation_bitrate")
+        val MANUAL_AUDIO_REPRESENTATION_ITAG = intPreferencesKey("manual_audio_representation_itag")
 
         // Subtitle preferences
         val AUTO_ENABLE_SUBTITLES = booleanPreferencesKey("auto_enable_subtitles")
@@ -169,6 +185,12 @@ class PlayerPreferences(
         val SHORTS_PLAYER_UI_MODE = stringPreferencesKey("shorts_player_ui_mode")
         val GESTURE_OVERLAY_STYLE = stringPreferencesKey("gesture_overlay_style")
         val GROUPED_QUALITY_SELECTOR_ENABLED = booleanPreferencesKey("grouped_quality_selector_enabled")
+        val QUALITY_BUTTON_AUDIO_TRACKS_LONG_PRESS_ENABLED =
+            booleanPreferencesKey("quality_button_audio_tracks_long_press_enabled")
+        val OVERLAY_EDGE_SCRIM_DISABLED = booleanPreferencesKey("overlay_edge_scrim_disabled")
+        val OVERLAY_HIDE_CENTER_TRANSPORT_CONTROLS = booleanPreferencesKey("overlay_hide_center_transport_controls")
+        val LEGACY_REMOVE_PLAYER_SHADING = booleanPreferencesKey("remove_player_shading")
+        val LEGACY_HIDE_PLAYER_CONTROLS = booleanPreferencesKey("hide_player_controls")
         val PAID_PROMOTION_LABEL = booleanPreferencesKey("paid_promotion_label")
         val SHORTS_CONTENT_ENABLED = booleanPreferencesKey("shorts_content_enabled")
         val CHANNEL_SHORTS_TAB_WHEN_HIDDEN = booleanPreferencesKey("channel_shorts_tab_when_hidden")
@@ -311,6 +333,7 @@ class PlayerPreferences(
 
         // Mini Player Customizations
         val MINI_PLAYER_SCALE = floatPreferencesKey("mini_player_scale")
+        val MINI_PLAYER_LEFT_ALIGNED = booleanPreferencesKey("mini_player_left_aligned")
         val MINI_PLAYER_SHOW_SKIP_CONTROLS = booleanPreferencesKey("mini_player_show_skip_controls")
         val MINI_PLAYER_SHOW_NEXT_PREV_CONTROLS = booleanPreferencesKey("mini_player_show_next_prev_controls")
         val MINI_PLAYER_CONTINUE_WATCHING_ENABLED = booleanPreferencesKey("mini_player_continue_watching_enabled")
@@ -992,6 +1015,18 @@ class PlayerPreferences(
             commentsEnabled = device[DeviceKeys.OVERLAY_COMMENTS_ENABLED] ?: overlayDefaults.commentsEnabled,
             sponsorBlockEnabled = device[DeviceKeys.OVERLAY_SPONSORBLOCK_ENABLED] ?: overlayDefaults.sponsorBlockEnabled,
             nextPrevButtonsEnabled = device[DeviceKeys.OVERLAY_NEXT_PREV_ENABLED] ?: overlayDefaults.nextPrevButtonsEnabled,
+            edgeScrimDisabled =
+                resolveMigratedOverlayPreference(
+                    currentValue = profile[Keys.OVERLAY_EDGE_SCRIM_DISABLED],
+                    legacyValue = profile[Keys.LEGACY_REMOVE_PLAYER_SHADING],
+                    defaultValue = overlayDefaults.edgeScrimDisabled,
+                ),
+            hideCenterTransportControls =
+                resolveMigratedOverlayPreference(
+                    currentValue = profile[Keys.OVERLAY_HIDE_CENTER_TRANSPORT_CONTROLS],
+                    legacyValue = profile[Keys.LEGACY_HIDE_PLAYER_CONTROLS],
+                    defaultValue = overlayDefaults.hideCenterTransportControls,
+                ),
             showControlsWhileLoading =
                 device[DeviceKeys.SHOW_CONTROLS_WHILE_LOADING] ?: overlayDefaults.showControlsWhileLoading,
             fullscreenSeekbarHorizontalPaddingDp =
@@ -1431,6 +1466,14 @@ class PlayerPreferences(
     suspend fun setGroupedQualitySelectorEnabled(enabled: Boolean) {
         context.playerPreferencesDataStore.edit { preferences ->
             preferences[Keys.GROUPED_QUALITY_SELECTOR_ENABLED] = enabled
+        }
+    }
+    val qualityButtonAudioTracksLongPressEnabled: Flow<Boolean> =
+        context.playerPreferencesDataStore.data
+            .map { preferences -> preferences[Keys.QUALITY_BUTTON_AUDIO_TRACKS_LONG_PRESS_ENABLED] ?: true }
+    suspend fun setQualityButtonAudioTracksLongPressEnabled(enabled: Boolean) {
+        context.playerPreferencesDataStore.edit { preferences ->
+            preferences[Keys.QUALITY_BUTTON_AUDIO_TRACKS_LONG_PRESS_ENABLED] = enabled
         }
     }
 
@@ -2950,6 +2993,25 @@ class PlayerPreferences(
         }
     }
 
+    val overlayEdgeScrimDisabled: Flow<Boolean> = overlayPreferences.map { it.edgeScrimDisabled }.distinctUntilChanged()
+
+    suspend fun setOverlayEdgeScrimDisabled(disabled: Boolean) {
+        context.playerPreferencesDataStore.edit {
+            it[Keys.OVERLAY_EDGE_SCRIM_DISABLED] = disabled
+            it.remove(Keys.LEGACY_REMOVE_PLAYER_SHADING)
+        }
+    }
+
+    val overlayHideCenterTransportControls: Flow<Boolean> =
+        overlayPreferences.map { it.hideCenterTransportControls }.distinctUntilChanged()
+
+    suspend fun setOverlayHideCenterTransportControls(hidden: Boolean) {
+        context.playerPreferencesDataStore.edit {
+            it[Keys.OVERLAY_HIDE_CENTER_TRANSPORT_CONTROLS] = hidden
+            it.remove(Keys.LEGACY_HIDE_PLAYER_CONTROLS)
+        }
+    }
+
     val overlayCcEnabled: Flow<Boolean> =
         overlayPreferences.map { it.captionsEnabled }.distinctUntilChanged()
 
@@ -3188,6 +3250,64 @@ class PlayerPreferences(
     suspend fun setPreferredAudioLanguage(language: String) {
         context.playerPreferencesDataStore.edit { preferences ->
             preferences[Keys.PREFERRED_AUDIO_LANGUAGE] = language
+        }
+    }
+
+    val audioCodecPreference: Flow<AudioCodecPreference> =
+        context.playerPreferencesDataStore.data
+            .map { preferences -> AudioCodecPreference.fromKey(preferences[Keys.AUDIO_CODEC_PREFERENCE]) }
+            .distinctUntilChanged()
+
+    suspend fun setAudioCodecPreference(preference: AudioCodecPreference) {
+        context.playerPreferencesDataStore.edit { preferences ->
+            preferences[Keys.AUDIO_CODEC_PREFERENCE] = preference.key
+        }
+    }
+
+    val musicAudioFormatItag: Flow<Int> =
+        context.playerPreferencesDataStore.data
+            .map { preferences -> (preferences[Keys.MUSIC_AUDIO_FORMAT_ITAG] ?: 0).coerceAtLeast(0) }
+            .distinctUntilChanged()
+
+    suspend fun setMusicAudioFormatItag(itag: Int) {
+        context.playerPreferencesDataStore.edit { preferences ->
+            preferences[Keys.MUSIC_AUDIO_FORMAT_ITAG] = itag.coerceAtLeast(0)
+        }
+    }
+
+    val manualAudioRepresentation: Flow<AudioRepresentationPreference?> =
+        context.playerPreferencesDataStore.data
+            .map { preferences ->
+                val codec = preferences[Keys.MANUAL_AUDIO_REPRESENTATION_CODEC]?.takeIf { it.isNotBlank() }
+                val bitrate = preferences[Keys.MANUAL_AUDIO_REPRESENTATION_BITRATE]?.takeIf { it > 0 }
+                val itag = preferences[Keys.MANUAL_AUDIO_REPRESENTATION_ITAG]?.takeIf { it > 0 }
+                if (codec == null && bitrate == null && itag == null) {
+                    null
+                } else {
+                    AudioRepresentationPreference(codec = codec, bitrate = bitrate, itag = itag)
+                }
+            }
+            .distinctUntilChanged()
+
+    suspend fun setManualAudioRepresentation(preference: AudioRepresentationPreference) {
+        context.playerPreferencesDataStore.edit { preferences ->
+            val codec = preference.codec?.takeIf { it.isNotBlank() }
+            val bitrate = preference.bitrate?.takeIf { it > 0 }
+            val itag = preference.itag?.takeIf { it > 0 }
+            if (codec == null) preferences.remove(Keys.MANUAL_AUDIO_REPRESENTATION_CODEC)
+            else preferences[Keys.MANUAL_AUDIO_REPRESENTATION_CODEC] = codec
+            if (bitrate == null) preferences.remove(Keys.MANUAL_AUDIO_REPRESENTATION_BITRATE)
+            else preferences[Keys.MANUAL_AUDIO_REPRESENTATION_BITRATE] = bitrate
+            if (itag == null) preferences.remove(Keys.MANUAL_AUDIO_REPRESENTATION_ITAG)
+            else preferences[Keys.MANUAL_AUDIO_REPRESENTATION_ITAG] = itag
+        }
+    }
+
+    suspend fun clearManualAudioRepresentation() {
+        context.playerPreferencesDataStore.edit { preferences ->
+            preferences.remove(Keys.MANUAL_AUDIO_REPRESENTATION_CODEC)
+            preferences.remove(Keys.MANUAL_AUDIO_REPRESENTATION_BITRATE)
+            preferences.remove(Keys.MANUAL_AUDIO_REPRESENTATION_ITAG)
         }
     }
 
@@ -4701,6 +4821,31 @@ class PlayerPreferences(
         }
     }
 
+    /** Requested RAM budget for the video allocator; zero means use the device-aware default. */
+    val videoBufferMemoryMb: Flow<Int> =
+        context.playerPreferencesDataStore.data.map { it[Keys.VIDEO_BUFFER_MEMORY_MB] ?: 0 }
+
+    suspend fun setVideoBufferMemoryMb(megabytes: Int) {
+        context.playerPreferencesDataStore.edit {
+            it[Keys.VIDEO_BUFFER_MEMORY_MB] =
+                megabytes.coerceIn(0, PlayerConfig.MAX_SELECTABLE_MAIN_TARGET_BUFFER_MIB)
+        }
+    }
+
+    /** Requested retention behind the playhead; constrained heaps may disable it at runtime. */
+    val videoBackBufferMs: Flow<Int> =
+        context.playerPreferencesDataStore.data
+            .map { preferences ->
+                (preferences[Keys.VIDEO_BACK_BUFFER_MS] ?: PlayerConfig.BACK_BUFFER_DURATION_MS)
+                    .coerceIn(0, PlayerConfig.MAX_SAFE_BACK_BUFFER_DURATION_MS)
+            }
+
+    suspend fun setVideoBackBufferMs(ms: Int) {
+        context.playerPreferencesDataStore.edit { preferences ->
+            preferences[Keys.VIDEO_BACK_BUFFER_MS] = ms.coerceIn(0, PlayerConfig.MAX_SAFE_BACK_BUFFER_DURATION_MS)
+        }
+    }
+
     val bufferForPlaybackMs: Flow<Int> =
         context.devicePreferencesDataStore.data
             .map { preferences ->
@@ -5322,6 +5467,13 @@ class PlayerPreferences(
         }
     }
 
+    val miniPlayerLeftAligned: Flow<Boolean> =
+        context.playerPreferencesDataStore.data.map { it[Keys.MINI_PLAYER_LEFT_ALIGNED] ?: true }
+
+    suspend fun setMiniPlayerLeftAligned(enabled: Boolean) {
+        context.playerPreferencesDataStore.edit { it[Keys.MINI_PLAYER_LEFT_ALIGNED] = enabled }
+    }
+
     val miniPlayerContinueWatchingEnabled: Flow<Boolean> =
         context.playerPreferencesDataStore.data
             .map { preferences ->
@@ -5661,6 +5813,7 @@ class PlayerPreferences(
             ?.takeIf { AppLanguageManager.normalizeLanguageTag(it) != AppLanguageManager.appliedLanguage.value }
             ?.let { tag -> withContext(Dispatchers.Main.immediate) { AppLanguageManager.applyLanguageTag(context, tag) } }
     }
+
 }
 
 /**

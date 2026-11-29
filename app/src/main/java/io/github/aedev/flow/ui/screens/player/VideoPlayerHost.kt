@@ -376,6 +376,7 @@ fun VideoPlayerHost(
             contentKey = video.id,
             bottomPadding = bottomPadding,
             miniPlayerScale = miniPlayerScale,
+            miniPlayerLeftAligned = prefs.miniPlayerLeftAligned,
             isLargeWindow = isLargeWindow,
             isTwoPaneWindow = isTwoPaneWindow,
             detailPaneWidth = detailPaneWidth,
@@ -423,14 +424,8 @@ fun VideoPlayerHost(
                     updateBrightnessLevel = updateBrightnessLevel,
                     rememberSubtitleLanguage = rememberSubtitleLanguage,
                     onDecodedVideoAspectRatioChanged = { decodedVideoAspectRatio = it },
-                    onSbSubmitClick = {
-                        screenState.showControls = false
-                        screenState.open(PlayerSheet.SbSubmit)
-                    },
-                    onCastClick = {
-                        DlnaCastManager.startDiscovery(context)
-                        screenState.open(PlayerSheet.Dlna)
-                    },
+                    onSbSubmitClick = { screenState.showControls = false; screenState.open(PlayerSheet.SbSubmit) },
+                    onCastClick = { DlnaCastManager.startDiscovery(context); screenState.open(PlayerSheet.Dlna) },
                 )
             },
             bodyContent = { alpha, videoHeightPx, offscreenBottomPx ->
@@ -449,10 +444,8 @@ fun VideoPlayerHost(
             },
             miniControls = { _ ->
                 MiniPlayerSlot(
-                    session = stageSession,
-                    miniPlayerShowSkipControls = miniPlayerShowSkipControls,
-                    miniPlayerShowNextPrevControls = miniPlayerShowNextPrevControls,
-                    onClose = onClose,
+                    session = stageSession, miniPlayerShowSkipControls = miniPlayerShowSkipControls,
+                    miniPlayerShowNextPrevControls = miniPlayerShowNextPrevControls, onClose = onClose,
                 )
             },
         )

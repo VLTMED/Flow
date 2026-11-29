@@ -4,7 +4,10 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import io.github.aedev.flow.player.error.PlayerDiagnostics
+import java.io.IOException
 import kotlin.math.roundToInt
 
 @UnstableApi
@@ -67,6 +70,22 @@ class PlaybackAnalyticsLogger(
             "$severity: +$droppedFrames in ${elapsedMs}ms, total=$droppedFramesSinceFormatChange, " +
                 "decoder=${activeDecoderName ?: "unknown"}, format=$activeFormatSummary, " +
                 "videoId=${videoIdProvider() ?: "unknown"}",
+        )
+    }
+
+    override fun onLoadError(
+        eventTime: AnalyticsListener.EventTime,
+        loadEventInfo: LoadEventInfo,
+        mediaLoadData: MediaLoadData,
+        error: IOException,
+        wasCanceled: Boolean,
+    ) {
+        PlayerDiagnostics.logWarning(
+            tag,
+            "Media load error: videoId=${videoIdProvider() ?: "unknown"}, " +
+                "dataType=${mediaLoadData.dataType}, bytesLoaded=${loadEventInfo.bytesLoaded}, " +
+                "duration=${loadEventInfo.loadDurationMs}ms, canceled=$wasCanceled, " +
+                "type=${error.javaClass.simpleName}",
         )
     }
 

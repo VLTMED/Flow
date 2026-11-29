@@ -2,6 +2,7 @@ package io.github.aedev.flow.utils
 
 import android.util.Log
 import io.github.aedev.flow.FlowApplication
+import io.github.aedev.flow.data.local.AudioCodecPreference
 import io.github.aedev.flow.data.local.MusicAudioQuality
 import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.innertube.models.YouTubeClient
@@ -14,10 +15,15 @@ import io.github.aedev.flow.player.stream.ClientGateTracker
 import io.github.aedev.flow.player.stream.InnerTubeVideoStreamExtractor
 import io.github.aedev.flow.player.stream.PlaybackBlockedException
 import io.github.aedev.flow.player.stream.VideoUnavailableException
-import io.github.aedev.flow.player.stream.selectAudioVariants
+import io.github.aedev.flow.player.stream.preferNonDrc
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -31,13 +37,21 @@ object MusicPlayerUtils {
     // Request deduplication - prevents duplicate fetches for same video
     private val activeRequests = ConcurrentHashMap<String, CompletableDeferred<Result<PlaybackData>>>()
 
-    // A url prefetched before its client was demoted would stall the same way ~30 s in.
-    private fun PlaybackData.isFromGatedClient(): Boolean = ClientGateTracker.isGated(StreamDenialClassifier.clientOf(streamUrl))
+    private data class CachedResult(
+        val result: Result<PlaybackData>,
+        val expiryMs: Long,
+    ) {
+        // A url prefetched before its client was demoted would stall the same way ~30 s in.
+        fun isFromGatedClient(): Boolean = ClientGateTracker.isGated(StreamDenialClassifier.clientOf(result.getOrNull()?.streamUrl))
+    }
 
-    // Bounded so a long session does not keep every song's formats; the next-song warm-up only needs the last few.
-    private val resultCache = ExpiringLruCache<String, PlaybackData>(RESULT_CACHE_ENTRIES)
-    private const val RESULT_CACHE_ENTRIES = 32
+    private val resultCache = ConcurrentHashMap<String, CachedResult>()
+    private val _audioQualityByVideoId = MutableStateFlow<Map<String, MusicAudioQualityState>>(emptyMap())
+    val audioQualityByVideoId: StateFlow<Map<String, MusicAudioQualityState>> = _audioQualityByVideoId.asStateFlow()
     private const val MAX_RESULT_CACHE_TTL_MS = 600_000L // 10 minutes
+    private const val MAX_AUDIO_QUALITY_ENTRIES = 40
+    private const val LOUDNESS_TARGET_LKFS = -14.0
+    private const val MIN_LOUDNESS_GAIN_DB = -20f
 
     // Matches the video player's load budget. The ladder can reach TV_TIZEN, whose remote decoder
     // calls and pre-roll wait have no bound of their own, and an unbounded resolve is a spinner
@@ -53,12 +67,27 @@ object MusicPlayerUtils {
         val streamExpiresInSeconds: Int,
         val usedClient: YouTubeClient,
         val videoFormats: List<PlayerResponse.StreamingData.Format> = emptyList(),
+        // Quality options are only a UI projection; callers still need the complete audio catalog.
         val audioFormats: List<PlayerResponse.StreamingData.Format> = emptyList(),
+        val audioQualityOptions: List<MusicAudioQualityOption> = emptyList(),
+    )
+
+    data class MusicAudioQualityOption(
+        val itag: Int,
+        val codecKey: String,
+        val bitrateKbps: Int,
+    )
+
+    data class MusicAudioQualityState(
+        val selectedItag: Int,
+        val options: List<MusicAudioQualityOption>,
     )
 
     private data class AudioSelectionPreferences(
         val preferredAudioLanguage: String,
         val musicAudioQuality: MusicAudioQuality,
+        val audioCodecPreference: AudioCodecPreference,
+        val musicAudioFormatItag: Int,
     )
 
     private suspend fun loadAudioSelectionPreferences(): AudioSelectionPreferences {
@@ -69,6 +98,8 @@ object MusicPlayerUtils {
                 playerPreferences.musicAudioQuality
                     .first()
                     .resolve(onWifi = NetworkState.isOnWifi(FlowApplication.appContext)),
+            audioCodecPreference = playerPreferences.audioCodecPreference.firstOrNull() ?: AudioCodecPreference.AUTO,
+            musicAudioFormatItag = playerPreferences.musicAudioFormatItag.firstOrNull() ?: 0,
         )
     }
 
@@ -76,28 +107,40 @@ object MusicPlayerUtils {
         Log.d(TAG, "Force refresh requested for $videoId")
         activeRequests.remove(videoId)
         resultCache.remove(videoId)
+        _audioQualityByVideoId.update { it - videoId }
     }
 
     fun clearPlaybackCache() {
         resultCache.clear()
+        _audioQualityByVideoId.value = emptyMap()
         Log.d(TAG, "Cleared all cached playback results")
     }
 
     fun cachedLoudnessGainDb(videoId: String): Float? {
-        val data = resultCache.stored(videoId) ?: return null
-        return LoudnessGain.gainDb(data.audioConfig, data.format.loudnessDb, data.format.trackAbsoluteLoudnessLkfs)
+        val data = resultCache[videoId]?.result?.getOrNull() ?: return null
+        return LoudnessGain.gainDb(data.audioConfig, data.format.loudnessDb)
     }
 
     /** The resolved playback of [videoId] while it is still fresh, without waiting on a request. */
-    fun cachedPlayback(videoId: String): PlaybackData? = resultCache.fresh(videoId)?.takeUnless { it.isFromGatedClient() }
+    fun cachedPlayback(videoId: String): PlaybackData? =
+        resultCache[videoId]
+            ?.takeIf { System.currentTimeMillis() < it.expiryMs && !it.isFromGatedClient() }
+            ?.result
+            ?.getOrNull()
 
     suspend fun playerResponseForPlayback(videoId: String): Result<PlaybackData> =
         withContext(Dispatchers.IO) {
-            cachedPlayback(videoId)?.let {
-                Log.d(TAG, "Returning cached result for $videoId")
-                return@withContext Result.success(it)
+            val cached = resultCache[videoId]
+            if (cached != null) {
+                if (System.currentTimeMillis() < cached.expiryMs && cached.result.isSuccess && !cached.isFromGatedClient()) {
+                    Log.d(TAG, "Returning cached result for $videoId (expires in ${cached.expiryMs - System.currentTimeMillis()}ms)")
+                    cached.result.getOrNull()?.let { publishAudioQuality(videoId, it) }
+                    return@withContext cached.result
+                } else {
+                    resultCache.remove(videoId)
+                    _audioQualityByVideoId.update { it - videoId }
+                }
             }
-            resultCache.remove(videoId)
 
             val existingRequest = activeRequests[videoId]
             if (existingRequest != null && existingRequest.isActive) {
@@ -117,9 +160,11 @@ object MusicPlayerUtils {
                 val result = fetchPlaybackData(videoId)
                 deferred.complete(result)
 
-                result.getOrNull()?.let { data ->
-                    val ttlMs = minOf(data.streamExpiresInSeconds * 1000L - 60_000L, MAX_RESULT_CACHE_TTL_MS).coerceAtLeast(30_000L)
-                    resultCache.put(videoId, data, ttlMs)
+                if (result.isSuccess) {
+                    val expiresInSec = result.getOrNull()?.streamExpiresInSeconds ?: 300
+                    val ttlMs = minOf(expiresInSec * 1000L - 60_000L, MAX_RESULT_CACHE_TTL_MS).coerceAtLeast(30_000L)
+                    resultCache[videoId] = CachedResult(result, System.currentTimeMillis() + ttlMs)
+                    result.getOrNull()?.let { publishAudioQuality(videoId, it) }
                     Log.d(TAG, "Cached result for $videoId, TTL=${ttlMs / 1000}s")
                 }
 
@@ -141,10 +186,9 @@ object MusicPlayerUtils {
      */
     private fun resolveFailure(videoId: String): IOException {
         val block = InnerTubeVideoStreamExtractor.blockOf(videoId)
-        val refusal = InnerTubeVideoStreamExtractor.refusalOf(videoId)
         return when {
-            InnerTubeVideoStreamExtractor.isGone(videoId) -> VideoUnavailableException(videoId, refusal)
-            block != null -> IOException("YouTube refused $videoId to this viewer: $block", PlaybackBlockedException(block, refusal))
+            InnerTubeVideoStreamExtractor.isGone(videoId) -> VideoUnavailableException(videoId)
+            block != null -> IOException("YouTube refused $videoId to this viewer: $block", PlaybackBlockedException(block))
             else -> IOException("Failed to resolve stream for $videoId after trying all clients")
         }
     }
@@ -157,9 +201,11 @@ object MusicPlayerUtils {
                     InnerTubeVideoStreamExtractor.extract(videoId, audioOnly = true)
                         ?: throw resolveFailure(videoId)
                 } ?: throw MusicResolveTimeoutException(videoId, RESOLVE_TIMEOUT_MS)
+            val audioPreferences = loadAudioSelectionPreferences()
             val format =
-                findBestAudioFormat(extraction.audioFormats, loadAudioSelectionPreferences())
+                findBestAudioFormat(extraction.audioFormats, audioPreferences)
                     ?: throw IOException("No playable audio format for $videoId via ${extraction.usedClient.clientName}")
+            val audioQualityOptions = audioQualityOptions(extraction.audioFormats, audioPreferences.preferredAudioLanguage)
             val streamUrl = format.url ?: throw IOException("Audio format ${format.itag} of $videoId has no url")
             val response = extraction.playerResponse
 
@@ -178,6 +224,7 @@ object MusicPlayerUtils {
                 usedClient = extraction.usedClient,
                 videoFormats = extraction.videoFormats,
                 audioFormats = extraction.audioFormats,
+                audioQualityOptions = audioQualityOptions,
             )
         }.onFailure { e ->
             val message =
@@ -195,7 +242,7 @@ object MusicPlayerUtils {
         val audioFormats =
             formats
                 .filter { format -> format.audioTrack?.isAutoDubbed != true && !format.url.isNullOrEmpty() }
-                .selectAudioVariants()
+                .preferNonDrc()
 
         if (audioFormats.isEmpty()) {
             Log.d(TAG, "No audio formats found")
@@ -203,11 +250,66 @@ object MusicPlayerUtils {
         }
 
         val preferredFormats = preferredAudioFormats(audioFormats, audioPreferences.preferredAudioLanguage)
+        exactAudioFormatByItag(preferredFormats, audioPreferences.musicAudioFormatItag) { it.itag }?.let { selected ->
+            Log.d(TAG, "Using requested music audio itag=${selected.itag}")
+            return selected
+        }
+        val codecFormats =
+            if (audioPreferences.audioCodecPreference == AudioCodecPreference.AUTO) {
+                preferredFormats
+            } else {
+                preferredFormats
+                    .filter { format -> AudioCodecPreference.matches(audioPreferences.audioCodecPreference, format.mimeType) }
+                    .ifEmpty { preferredFormats }
+            }
 
-        val bestFormat = selectPreferredMusicFormat(preferredFormats, audioPreferences.musicAudioQuality)
+        val bestFormat = selectPreferredMusicFormat(codecFormats, audioPreferences.musicAudioQuality)
 
         Log.d(TAG, "Selected format: ${bestFormat?.mimeType}, bitrate: ${bestFormat?.bitrate}")
         return bestFormat
+    }
+
+    internal fun <T> exactAudioFormatByItag(
+        formats: List<T>,
+        requestedItag: Int,
+        itagOf: (T) -> Int,
+    ): T? =
+        if (requestedItag <= 0) {
+            null
+        } else {
+            formats.firstOrNull { itagOf(it) == requestedItag }
+        }
+
+    private fun audioQualityOptions(
+        formats: List<PlayerResponse.StreamingData.Format>,
+        preferredAudioLanguage: String,
+    ): List<MusicAudioQualityOption> =
+        preferredAudioFormats(
+            formats
+                .filter { format -> format.audioTrack?.isAutoDubbed != true && !format.url.isNullOrEmpty() }
+                .preferNonDrc(),
+            preferredAudioLanguage,
+        ).distinctBy { it.itag }
+            .map { format ->
+                val bitrate = format.audioBitrate()
+                MusicAudioQualityOption(
+                    itag = format.itag,
+                    codecKey = AudioCodecPreference.codecKey(format.mimeType) ?: "other",
+                    bitrateKbps = if (bitrate > 0) (bitrate + 500) / 1000 else 0,
+                )
+            }
+
+    private fun publishAudioQuality(
+        videoId: String,
+        playbackData: PlaybackData,
+    ) {
+        _audioQualityByVideoId.update { current ->
+            LinkedHashMap(current).apply {
+                remove(videoId)
+                put(videoId, MusicAudioQualityState(playbackData.format.itag, playbackData.audioQualityOptions))
+                while (size > MAX_AUDIO_QUALITY_ENTRIES) remove(entries.first().key)
+            }
+        }
     }
 
     private fun selectPreferredMusicFormat(

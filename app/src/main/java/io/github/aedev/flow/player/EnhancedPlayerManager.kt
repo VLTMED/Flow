@@ -64,9 +64,12 @@ import io.github.aedev.flow.player.media.MediaLoader
 import io.github.aedev.flow.player.preload.GaplessPreloadController
 import io.github.aedev.flow.player.preload.PreloadTarget
 import io.github.aedev.flow.player.quality.AdaptiveLadder
+import io.github.aedev.flow.player.quality.AudioQualityOption
+import io.github.aedev.flow.player.quality.AudioQualityState
 import io.github.aedev.flow.player.quality.FrameRateLimit
 import io.github.aedev.flow.player.quality.LiveQualityPick
 import io.github.aedev.flow.player.quality.LiveQualitySelection
+import io.github.aedev.flow.player.quality.Media3AudioQuality
 import io.github.aedev.flow.player.quality.PlayerViewport
 import io.github.aedev.flow.player.quality.QualityManager
 import io.github.aedev.flow.player.quality.VideoDecoderSupport
@@ -169,15 +172,21 @@ class EnhancedPlayerManager private constructor() {
     // State management
     private val _playerState = MutableStateFlow(EnhancedPlayerState())
     val playerState: StateFlow<EnhancedPlayerState> = _playerState.asStateFlow()
+    private val _audioQualityState = MutableStateFlow(AudioQualityState())
+    val audioQualityState: StateFlow<AudioQualityState> = _audioQualityState.asStateFlow()
     val hasQueue: Flow<Boolean> = playerState.queuePresence()
 
     // Stream data
     private var currentVideoId: String? = null
     private var availableVideoStreams: List<VideoStream> = emptyList()
     private var availableAudioStreams: List<AudioStream> = emptyList()
-
-    // processAudioStreams keeps one stream per track, usually Opus; DLNA casting and decoder recovery need the other formats.
+    private var allAudioStreams: List<AudioStream> = emptyList()
+    // Full catalog retained for casting and recovery; availableAudioStreams is track-filtered.
     private var castAudioStreams: List<AudioStream> = emptyList()
+    private var availableAudioQualityStreams: List<AudioStream> = emptyList()
+    private var audioQualityOverrideActive = false
+    private var selectedAudioQualityFormat: PlayerResponse.StreamingData.Format? = null
+    private var audioQualityRequestedKey: String? = null
     private val subtitleTracks = SubtitleTracks()
     private val subtitleDelay = SubtitleDelay()
     private var subtitleDelayVideoId: String? = null
@@ -663,7 +672,7 @@ class EnhancedPlayerManager private constructor() {
 
     private fun initializeComponents(context: Context) {
         // Initialize cache manager
-        cacheManager = PlayerCacheManager(context) { currentVideoId }.also { it.initialize() }
+        cacheManager = PlayerCacheManager(context).also { it.initialize() }
 
         // Initialize surface manager
         surfaceManager = SurfaceManager()
@@ -765,9 +774,11 @@ class EnhancedPlayerManager private constructor() {
                 setCurrentAudioStream = { audio ->
                     currentAudioStream = audio
                     audioFeaturesManager?.onAudioStreamChanged(currentVideoId, audio)
+                    availableAudioQualityStreams = StreamProcessor.processAudioQualityStreams(allAudioStreams, audio)
                     _playerState.value =
                         _playerState.value.copy(
-                            currentAudioTrack = StreamProcessor.indexOfAudioTrack(availableAudioStreams, audio),
+                            availableAudioQualities = StreamProcessor.toAudioTrackOptions(availableAudioQualityStreams),
+                            currentAudioQuality = StreamProcessor.indexOfAudioQuality(availableAudioQualityStreams, audio),
                         )
                 },
                 setRecoveryState = { errorHandler?.setRecovery() },
@@ -846,7 +857,7 @@ class EnhancedPlayerManager private constructor() {
                 loadControl = loadControl,
                 renderersFactory = renderersFactory,
                 bandwidthMeter = bandwidthMeter!!,
-                dataSourceFactory = cacheManager?.getDataSourceFactory(),
+                dataSourceFactory = cacheManager?.getDataSourceFactory(currentVideoId.orEmpty()),
             )
         analyticsLogger = PlaybackAnalyticsLogger(TAG) { currentVideoId }.also { player?.addAnalyticsListener(it) }
         diskReadAhead =
@@ -998,6 +1009,17 @@ class EnhancedPlayerManager private constructor() {
     private fun setupPlayerListener() {
         player?.addListener(
             object : Player.Listener {
+                override fun onIsLoadingChanged(isLoading: Boolean) {
+                    val activePlayer = player ?: return
+                    PlayerDiagnostics.logInfo(
+                        TAG,
+                        "Video loading=$isLoading, state=${playerStateName(activePlayer.playbackState)}, " +
+                            "position=${activePlayer.currentPosition}ms, " +
+                            "bufferedAhead=${activePlayer.totalBufferedDuration.coerceAtLeast(0L)}ms, " +
+                            "bufferedPosition=${activePlayer.bufferedPosition}ms",
+                    )
+                }
+
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.height > 0) {
                         _playerState.value =
@@ -1173,6 +1195,7 @@ class EnhancedPlayerManager private constructor() {
                 override fun onTracksChanged(tracks: Tracks) {
                     if (subtitleTracks.onTracksChanged(tracks)) publishSubtitles()
                     applySubtitleTrackSelection()
+                    refreshAudioQualityState(tracks)
                     if (currentIsLiveStream) updateLiveQualityOptions(tracks)
                 }
             },
@@ -1364,6 +1387,7 @@ class EnhancedPlayerManager private constructor() {
 
         // Process streams using StreamProcessor
         availableVideoStreams = StreamProcessor.processVideoStreams(videoStreams)
+        allAudioStreams = audioStreams
         val playableAudioStreams = StableVolumeVariants.streams(audioStreams, itAudioFormats, stableVolume)
         availableAudioStreams = StreamProcessor.processAudioStreams(playableAudioStreams)
         castAudioStreams = playableAudioStreams
@@ -1392,6 +1416,32 @@ class EnhancedPlayerManager private constructor() {
         }
         currentAudioStream = StableVolumeVariants.stream(audioStream, itAudioFormats, stableVolume)
         if (currentAudioStream !== audioStream) audioFeaturesManager?.onAudioStreamChanged(videoId, currentAudioStream)
+        if (localFilePath == null && !isLiveStream) {
+            val refreshedAudioCatalog =
+                Media3AudioQuality.fromSources(
+                    streams = allAudioStreams,
+                    innerTubeFormats = innerTubeAudioFormats,
+                    current = currentAudioStream,
+                    includeUrlLessFormats = currentSabrInfo != null,
+                )
+            val storedAudioPreference =
+                appContext?.let { context ->
+                    withContext(Dispatchers.IO) {
+                        PlayerPreferences(context).manualAudioRepresentation.first()
+                    }
+                }
+            val restoredAudioOption =
+                storedAudioPreference?.let { preference ->
+                    Media3AudioQuality.findPreference(refreshedAudioCatalog, preference)
+                }
+            if (restoredAudioOption != null) {
+                currentAudioStream = restoredAudioOption.sourceStream ?: currentAudioStream
+                selectedAudioQualityFormat = sourceFormatFor(restoredAudioOption)
+                audioQualityOverrideActive = true
+                audioQualityRequestedKey = restoredAudioOption.key
+            }
+        }
+        availableAudioQualityStreams = StreamProcessor.processAudioQualityStreams(allAudioStreams, currentAudioStream)
 
         val isAutoMode = (videoStream == null)
 
@@ -1420,6 +1470,8 @@ class EnhancedPlayerManager private constructor() {
                     },
                 currentQualityKey = if (isAutoMode) null else currentVideoStream?.content?.takeIf { it.isNotBlank() },
                 currentAudioTrack = StreamProcessor.indexOfAudioTrack(availableAudioStreams, currentAudioStream),
+                availableAudioQualities = StreamProcessor.toAudioTrackOptions(availableAudioQualityStreams),
+                currentAudioQuality = StreamProcessor.indexOfAudioQuality(availableAudioQualityStreams, currentAudioStream),
                 isLive = currentIsLiveStream,
                 isAtLiveEdge = false,
                 liveDurationMs = liveDurationMs,
@@ -1466,6 +1518,14 @@ class EnhancedPlayerManager private constructor() {
         innerTubeAudioFormats = emptyList()
         currentVideoStream = null
         currentAudioStream = null
+        audioQualityOverrideActive = false
+        selectedAudioQualityFormat = null
+        audioQualityRequestedKey = null
+        _audioQualityState.value = AudioQualityState()
+        allAudioStreams = emptyList()
+        castAudioStreams = emptyList()
+        availableAudioStreams = emptyList()
+        availableAudioQualityStreams = emptyList()
         currentDashManifestUrl = null
         currentHlsUrl = null
         subtitleTracks.load(videoId, emptyList(), acceptsEmbedded = false)
@@ -1475,7 +1535,10 @@ class EnhancedPlayerManager private constructor() {
         pendingLiveDisplaySeekAtMs = 0L
         pendingInitialLiveEdgeSeek = false
 
+        preload.clear()
         player?.stop()
+        player?.clearMediaItems()
+        cacheManager?.activateVideoSession(videoId)
 
         _playerState.value =
             _playerState.value.copy(
@@ -1492,6 +1555,10 @@ class EnhancedPlayerManager private constructor() {
                 isAtLiveEdge = false,
                 liveDurationMs = 0L,
                 isLiveDvrEnabled = true,
+                availableAudioTracks = emptyList(),
+                availableAudioQualities = emptyList(),
+                currentAudioTrack = 0,
+                currentAudioQuality = -1,
                 availableSubtitles = emptyList(),
                 selectedSubtitleUrl = null,
                 sphericalOverride = null,
@@ -1666,6 +1733,8 @@ class EnhancedPlayerManager private constructor() {
                 mediaId = sessionMetadata?.mediaId.orEmpty(),
                 mediaMetadata = sessionMetadata?.toMedia3Metadata() ?: MediaMetadata.EMPTY,
                 adaptiveLadder = ladder,
+                selectedAudioFormat = selectedAudioQualityFormat,
+                audioQualityOverride = audioQualityOverrideActive,
             ) ?: false
         qualityManager?.setActiveLadder(if (result && mediaLoader?.lastSourceWasAdaptiveLadder == true) ladder else emptyList())
         if (result) {
@@ -2357,6 +2426,7 @@ class EnhancedPlayerManager private constructor() {
                 prefs.defaultQualityCellular.first()
             }
         val preferredAudioLanguage = prefs.preferredAudioLanguage.first()
+        val preferredAudioCodec = prefs.audioCodecPreference.first()
         val preferredSubtitleLanguage = prefs.preferredSubtitleLanguage.first()
         val preferredCodecKey = prefs.videoCodecPriority.first()
         val extraction = FrameRateLimit.extraction(extracted, prefs.limitFrameRate30.first(), preferredCodecKey)
@@ -2378,6 +2448,7 @@ class EnhancedPlayerManager private constructor() {
                 audioCandidatesAll = mergedAudioStreams,
                 preferredQuality = preferredQuality,
                 preferredAudioLanguage = preferredAudioLanguage,
+                preferredAudioCodec = preferredAudioCodec,
                 preferredCodecKey = preferredCodecKey,
             )
         if (!beforeCommit()) return false
@@ -2504,6 +2575,7 @@ class EnhancedPlayerManager private constructor() {
                     prefs.defaultQualityCellular.first()
                 }
             val preferredAudioLanguage = prefs.preferredAudioLanguage.first()
+            val preferredAudioCodec = prefs.audioCodecPreference.first()
             val preferredSubtitleLanguage = prefs.preferredSubtitleLanguage.first()
             val preferredCodecKey = prefs.videoCodecPriority.first()
             val mergedVideoStreams =
@@ -2518,6 +2590,7 @@ class EnhancedPlayerManager private constructor() {
                     audioCandidatesAll = mergedAudioStreams,
                     preferredQuality = preferredQuality,
                     preferredAudioLanguage = preferredAudioLanguage,
+                    preferredAudioCodec = preferredAudioCodec,
                     preferredCodecKey = preferredCodecKey,
                 )
             ResolvedStreamData(
@@ -2580,9 +2653,11 @@ class EnhancedPlayerManager private constructor() {
         currentHlsUrl = null
         currentIsLiveStream = false
         pendingInitialLiveEdgeSeek = false
+        cacheManager?.activateVideoSession(data.enrichedVideo.id)
         currentVideoId = data.enrichedVideo.id
 
         availableVideoStreams = StreamProcessor.processVideoStreams(data.videoStreams)
+        allAudioStreams = data.audioStreams
         availableAudioStreams = StreamProcessor.processAudioStreams(data.audioStreams)
         castAudioStreams = data.audioStreams
         subtitleTracks.load(data.enrichedVideo.id, StreamProcessor.processCaptions(data.subtitles), acceptsEmbedded = false)
@@ -2590,6 +2665,7 @@ class EnhancedPlayerManager private constructor() {
         val ladder = AdaptiveLadder.forPreload(data.videoStream, autoLadderStreams(availableVideoStreams), data.preferredCodec)
         currentVideoStream = data.videoStream ?: ladder.lastOrNull() ?: availableVideoStreams.firstOrNull()
         currentAudioStream = data.audioStream
+        availableAudioQualityStreams = StreamProcessor.processAudioQualityStreams(allAudioStreams, currentAudioStream)
         applySubtitleTrackSelection()
 
         qualityManager?.resetForNewVideo()
@@ -2636,6 +2712,8 @@ class EnhancedPlayerManager private constructor() {
                         ?: 0,
                 availableQualities = buildAvailableQualityOptions(),
                 availableAudioTracks = StreamProcessor.toAudioTrackOptions(availableAudioStreams),
+                availableAudioQualities = StreamProcessor.toAudioTrackOptions(availableAudioQualityStreams),
+                currentAudioQuality = StreamProcessor.indexOfAudioQuality(availableAudioQualityStreams, currentAudioStream),
                 availableSubtitles = subtitleTracks.options,
                 selectedSubtitleUrl = subtitleTracks.selected?.url,
                 currentQuality =
@@ -2951,6 +3029,7 @@ class EnhancedPlayerManager private constructor() {
         playbackTracker?.stop()
         player?.stop()
         player?.clearMediaItems()
+        cacheManager?.closeVideoSession()
         qualityManager?.resetForNewVideo()
         _playerState.value =
             _playerState.value.copy(
@@ -3219,8 +3298,12 @@ class EnhancedPlayerManager private constructor() {
 
     fun switchAudioTrack(index: Int) {
         if (index in availableAudioStreams.indices) {
+            audioQualityOverrideActive = false
+            selectedAudioQualityFormat = null
+            audioQualityRequestedKey = null
             currentAudioStream = availableAudioStreams[index]
             audioFeaturesManager?.onAudioStreamChanged(currentVideoId, currentAudioStream)
+            availableAudioQualityStreams = StreamProcessor.processAudioQualityStreams(allAudioStreams, currentAudioStream)
             val position = player?.currentPosition ?: 0L
             val wasPlaying = player?.isPlaying ?: false
             if (audioOnlyMode.isActive) {
@@ -3230,7 +3313,188 @@ class EnhancedPlayerManager private constructor() {
             }
             player?.seekTo(position)
             if (wasPlaying) player?.play()
-            _playerState.value = _playerState.value.copy(currentAudioTrack = index)
+            _playerState.value =
+                _playerState.value.copy(
+                    currentAudioTrack = index,
+                    availableAudioQualities = StreamProcessor.toAudioTrackOptions(availableAudioQualityStreams),
+                    currentAudioQuality = StreamProcessor.indexOfAudioQuality(availableAudioQualityStreams, currentAudioStream),
+                )
+        }
+    }
+
+    fun switchAudioQuality(index: Int) {
+        if (index < 0) {
+            selectAudioQualityAuto()
+            return
+        }
+        val catalog = _audioQualityState.value.takeUnless { it.isUnavailable } ?: currentAudioQualityCatalog()
+        val option =
+            catalog.options.getOrNull(index) ?: availableAudioQualityStreams.getOrNull(index)?.let { stream ->
+                Media3AudioQuality.fromSources(listOf(stream), emptyList(), currentAudioStream).options.firstOrNull()
+            } ?: return
+        selectAudioQuality(option)
+    }
+
+    fun selectAudioQuality(option: AudioQualityOption): Boolean {
+        val catalog = currentAudioQualityCatalog()
+        val selected =
+            catalog.options.firstOrNull { it.key == option.key }
+                ?: _audioQualityState.value.options.firstOrNull { it.key == option.key }
+                ?: return false
+        val currentPlayer = player ?: return false
+        val previousParameters = currentPlayer.trackSelectionParameters
+        val previousState = _audioQualityState.value
+        val previousStream = currentAudioStream
+        val previousFormat = selectedAudioQualityFormat
+        val previousOverride = audioQualityOverrideActive
+        val previousKey = audioQualityRequestedKey
+        if (selected.sourceStream == null && selected.sourceFormat == null) {
+            if (selected.trackGroup == null) return false
+            currentPlayer.trackSelectionParameters = Media3AudioQuality.select(previousParameters, selected)
+            audioQualityOverrideActive = true
+            selectedAudioQualityFormat = null
+            audioQualityRequestedKey = selected.key
+            refreshAudioQualityState(currentPlayer.currentTracks)
+            _audioQualityState.value = _audioQualityState.value.copy(selectedKey = selected.key, currentKey = selected.key, isAuto = false)
+            persistManualAudioPreference(selected)
+            return true
+        }
+        val position = currentPlayer.currentPosition
+        val playing = currentPlayer.playWhenReady
+        currentAudioStream = selected.sourceStream ?: currentAudioStream
+        selectedAudioQualityFormat = sourceFormatFor(selected)
+        audioQualityOverrideActive = true
+        audioQualityRequestedKey = selected.key
+        val loaded =
+            loadMediaInternal(
+                currentVideoStream,
+                currentAudioStream,
+                preservePosition = position,
+                audioOnly = audioOnlyMode.isActive,
+                playWhenReady = playing,
+            )
+        if (!loaded) {
+            currentAudioStream = previousStream
+            selectedAudioQualityFormat = previousFormat
+            audioQualityOverrideActive = previousOverride
+            audioQualityRequestedKey = previousKey
+            currentPlayer.trackSelectionParameters = previousParameters
+            _audioQualityState.value = previousState
+            return false
+        }
+        refreshAudioQualityState(currentPlayer.currentTracks)
+        _audioQualityState.value = _audioQualityState.value.copy(selectedKey = selected.key, currentKey = selected.key, isAuto = false)
+        persistManualAudioPreference(selected)
+        return true
+    }
+
+    fun selectAudioQualityAuto(): Boolean {
+        val currentPlayer = player ?: return false
+        val position = currentPlayer.currentPosition
+        val playing = currentPlayer.playWhenReady
+        val previousParameters = currentPlayer.trackSelectionParameters
+        val previousState = _audioQualityState.value
+        val previousStream = currentAudioStream
+        val previousActive = audioQualityOverrideActive
+        val previousFormat = selectedAudioQualityFormat
+        val previousKey = audioQualityRequestedKey
+        currentAudioStream = StreamProcessor.bestAudioStreamForTrack(allAudioStreams, previousStream)
+        audioQualityOverrideActive = false
+        selectedAudioQualityFormat = null
+        audioQualityRequestedKey = null
+        currentPlayer.trackSelectionParameters = Media3AudioQuality.selectAuto(previousParameters)
+        val loaded =
+            loadMediaInternal(
+                currentVideoStream,
+                currentAudioStream,
+                preservePosition = position,
+                audioOnly = audioOnlyMode.isActive,
+                playWhenReady = playing,
+            )
+        if (!loaded) {
+            currentAudioStream = previousStream
+            audioQualityOverrideActive = previousActive
+            selectedAudioQualityFormat = previousFormat
+            audioQualityRequestedKey = previousKey
+            currentPlayer.trackSelectionParameters = previousParameters
+            _audioQualityState.value = previousState
+            return false
+        }
+        refreshAudioQualityState(currentPlayer.currentTracks)
+        clearManualAudioPreference()
+        return true
+    }
+
+    private fun currentAudioQualityCatalog(tracks: Tracks = player?.currentTracks ?: Tracks.EMPTY): AudioQualityState {
+        val currentPlayer = player ?: return AudioQualityState()
+        if (currentLocalFilePath == null && !currentIsLiveStream) {
+            val source =
+                Media3AudioQuality.fromSources(
+                    streams = allAudioStreams,
+                    innerTubeFormats = innerTubeAudioFormats,
+                    current = currentAudioStream,
+                    selectedKey = audioQualityRequestedKey,
+                    auto = !audioQualityOverrideActive,
+                    includeUrlLessFormats = currentSabrInfo != null,
+                )
+            if (!source.isUnavailable) return source
+        }
+        val manifest = Media3AudioQuality.state(tracks, currentPlayer.trackSelectionParameters)
+        return if (audioQualityRequestedKey != null && manifest.options.any { it.key == audioQualityRequestedKey }) {
+            manifest.copy(
+                isAuto = !audioQualityOverrideActive,
+                selectedKey = audioQualityRequestedKey.takeIf { audioQualityOverrideActive },
+            )
+        } else {
+            manifest
+        }
+    }
+
+    private fun sourceFormatFor(option: AudioQualityOption): PlayerResponse.StreamingData.Format? =
+        option.sourceFormat ?: innerTubeAudioFormats.firstOrNull { format ->
+            format.itag == option.itag && (
+                format.audioTrack?.id == option.sourceStream?.audioTrackId ||
+                    (
+                        format.audioTrack?.id.isNullOrBlank() &&
+                            option.sourceStream?.audioTrackType == org.schabi.newpipe.extractor.stream.AudioTrackType.ORIGINAL
+                    )
+            )
+        }
+
+    private fun refreshAudioQualityState(tracks: Tracks) {
+        if (player == null) return
+        val state = currentAudioQualityCatalog(tracks)
+        _audioQualityState.value = state
+        val options =
+            state.options.mapIndexed { index, option ->
+                AudioTrackOption(
+                    index = index,
+                    label = option.label,
+                    language = option.language,
+                    bitrate = option.bitrate.toLong(),
+                    codecKey = option.codecs.orEmpty(),
+                )
+            }
+        _playerState.value =
+            _playerState.value.copy(
+                availableAudioQualities = options,
+                currentAudioQuality = state.selectedOptionIndex(),
+            )
+    }
+
+    private fun persistManualAudioPreference(option: AudioQualityOption) {
+        appContext?.let { context ->
+            scope.launch(Dispatchers.IO) {
+                PlayerPreferences(context).setManualAudioRepresentation(Media3AudioQuality.preferenceFor(option))
+            }
+        }
+    }
+
+    private fun clearManualAudioPreference() {
+        appContext?.let { context ->
+            scope.launch(Dispatchers.IO) {
+                PlayerPreferences(context).clearManualAudioRepresentation()
+            }
         }
     }
 
@@ -3692,10 +3956,15 @@ class EnhancedPlayerManager private constructor() {
         mediaLoader?.releaseSabr()
         player?.stop()
         player?.clearMediaItems()
+        cacheManager?.closeVideoSession()
         qualityManager?.resetForNewVideo()
         currentVideoId = null
         currentVideoStream = null
         currentAudioStream = null
+        allAudioStreams = emptyList()
+        castAudioStreams = emptyList()
+        availableAudioStreams = emptyList()
+        availableAudioQualityStreams = emptyList()
         currentLocalFilePath = null
         clearedMediaRecoveryState.clear()
         _playerState.value =
@@ -3711,6 +3980,10 @@ class EnhancedPlayerManager private constructor() {
                 isLive = false,
                 isAtLiveEdge = false,
                 liveDurationMs = 0L,
+                availableAudioTracks = emptyList(),
+                availableAudioQualities = emptyList(),
+                currentAudioTrack = 0,
+                currentAudioQuality = -1,
             )
     }
 
@@ -3773,9 +4046,12 @@ class EnhancedPlayerManager private constructor() {
         bandwidthSeedRecorder = null
         viewportJob?.cancel()
         viewportJob = null
+        player?.stop()
+        player?.clearMediaItems()
+        cacheManager?.clearAllVideoSessionCache()
         player?.release()
         player = null
-        playerFactory.clearPreferences()
+        playerFactory.invalidateCachedPreferences()
         trackSelector = null
         appContext = null
         cacheManager?.release()

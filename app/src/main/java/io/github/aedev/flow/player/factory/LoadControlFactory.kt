@@ -11,6 +11,9 @@ import io.github.aedev.flow.data.local.BufferDurations
 import io.github.aedev.flow.data.local.BufferProfile
 import io.github.aedev.flow.platform.memory.DeviceTier
 import io.github.aedev.flow.player.config.PlayerConfig
+import io.github.aedev.flow.player.config.VideoBufferDurationBudget
+import io.github.aedev.flow.player.config.VideoBufferMemoryBudget
+import io.github.aedev.flow.player.error.PlayerDiagnostics
 
 /**
  * The app's three `DefaultLoadControl` profiles — video, Shorts and music — in one place.
@@ -41,39 +44,65 @@ object LoadControlFactory {
         maxMs: Int,
         playbackMs: Int,
         rebufferMs: Int,
+        memoryBudgetMb: Int = 0,
+        backBufferMs: Int = PlayerConfig.BACK_BUFFER_DURATION_MS,
     ): DefaultLoadControl {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClassMb = activityManager?.memoryClass ?: 256
-        val budget = videoBudget(memoryClassMb, isLowRamDevice = activityManager?.isLowRamDevice == true, requestedMaxMs = maxMs)
-
-        val buffers =
-            BufferDurations.sanitize(
-                minMs = minMs,
-                maxMs = maxMs,
-                playbackMs = playbackMs,
-                rebufferMs = rebufferMs,
-                maxSafeMinMs = budget.maxSafeMinMs,
-                maxSafeMaxMs = budget.maxSafeMaxMs,
+        val runtimeMaxMemoryBytes = Runtime.getRuntime().maxMemory()
+        val memoryBudget =
+            VideoBufferMemoryBudget.resolve(
+                memoryClassMb = memoryClassMb,
+                isLowRamDevice = activityManager?.isLowRamDevice == true,
+                requestedMemoryMb = memoryBudgetMb,
+                runtimeMaxMemoryBytes = runtimeMaxMemoryBytes,
             )
 
-        Log.d(
-            TAG,
-            "Buffer config: min=${buffers.minMs}ms, max=${buffers.maxMs}ms, playback=${buffers.playbackMs}ms, " +
-                "rebuffer=${buffers.rebufferMs}ms, target=${budget.targetBufferBytes / 1024 / 1024}MB, " +
-                "back=${budget.backBufferMs}ms, heap=${memoryClassMb}MB",
-        )
+        val requestedBackBufferMs = backBufferMs.coerceIn(0, PlayerConfig.MAX_SAFE_BACK_BUFFER_DURATION_MS)
+        val effectiveBackBufferMs = VideoBufferMemoryBudget.effectiveBackBufferMs(memoryBudget, requestedBackBufferMs)
 
-        return build(
+        val bufferBudget =
+            VideoBufferDurationBudget.resolve(
+                memoryBudget = memoryBudget,
+                minBufferMs = minMs,
+                maxForwardBufferMs = maxMs,
+                bufferForPlaybackMs = playbackMs,
+                bufferForRebufferMs = rebufferMs,
+            )
+        val buffers = bufferBudget.durations
+
+        val runtime = Runtime.getRuntime()
+        val diagnostic =
+            "Buffer config: loading target=${buffers.minMs}ms, max=${buffers.maxMs}ms " +
+                "(requested=${maxMs}ms, device duration cap=${bufferBudget.maxSafeForwardBufferMs}ms), " +
+                "playback=${buffers.playbackMs}ms, rebuffer=${buffers.rebufferMs}ms, " +
+                "allocator target=${memoryBudget.targetBytes}B/${memoryBudget.targetMegabytes}MiB " +
+                "(safe cap=${memoryBudget.deviceCapBytes}B/${memoryBudget.capMegabytes}MiB, requested=${memoryBudgetMb}MiB), " +
+                "Media3 heap-headroom floor=${runtime.maxMemory() / 25}B, " +
+                "back=${effectiveBackBufferMs}ms (requested=${requestedBackBufferMs}ms), " +
+                "heap class=${memoryClassMb}MiB, process heap max=${memoryBudget.processHeapMaxMegabytes}MiB, " +
+                "lowRam=${memoryBudget.isLowMemoryDevice}"
+        Log.i(TAG, diagnostic)
+        PlayerDiagnostics.logInfo(TAG, diagnostic)
+
+        return buildVideoLoadControl(buffers, memoryBudget, effectiveBackBufferMs)
+    }
+
+    internal fun buildVideoLoadControl(
+        buffers: BufferDurations,
+        memoryBudget: VideoBufferMemoryBudget.Resolved,
+        backBufferMs: Int,
+    ): DefaultLoadControl =
+        build(
             minMs = buffers.minMs,
             maxMs = buffers.maxMs,
             playbackMs = buffers.playbackMs,
             rebufferMs = buffers.rebufferMs,
-            backBufferMs = budget.backBufferMs,
+            backBufferMs = backBufferMs,
             retainBackBufferFromKeyframe = true,
-            targetBufferBytes = budget.targetBufferBytes,
+            targetBufferBytes = memoryBudget.targetBytes,
+            prioritizeTimeOverSizeThresholds = true,
         )
-    }
-
     /**
      * How much of the next queued video to buffer while the current one plays: enough to start it
      * without waiting, i.e. its start gate plus a margin, and never less than YouTube's 2 s. None while
@@ -92,12 +121,7 @@ object LoadControlFactory {
         val backBufferMs: Int,
     )
 
-    /**
-     * The stock profiles keep the byte targets they always had, so default playback holds no more
-     * memory than before. Only a Custom max longer than every profile raises the byte target to a
-     * share of the heap, which is what lets a 120 s or 180 s choice take effect (#1438). A device
-     * Android flags as low-RAM never gets more than 18 s.
-     */
+    /** Device-aware legacy budget helper retained for buffer-control tests and custom profiles. */
     internal fun videoBudget(
         memoryClassMb: Int,
         isLowRamDevice: Boolean,
@@ -105,23 +129,17 @@ object LoadControlFactory {
     ): VideoBudget {
         val isLowMemoryDevice = DeviceTier.isSmall(memoryClassMb, isLowRamDevice)
         val isConstrainedHeap = isLowMemoryDevice || memoryClassMb <= 384
-        val tierBytes =
-            when {
-                isLowMemoryDevice -> PlayerConfig.LOW_MEMORY_MAIN_TARGET_BUFFER_BYTES
-                isConstrainedHeap -> PlayerConfig.MID_MEMORY_MAIN_TARGET_BUFFER_BYTES
-                else -> PlayerConfig.MAIN_TARGET_BUFFER_BYTES
-            }
+        val tierBytes = when {
+            isLowMemoryDevice -> PlayerConfig.LOW_MEMORY_MAIN_TARGET_BUFFER_BYTES
+            isConstrainedHeap -> PlayerConfig.MID_MEMORY_MAIN_TARGET_BUFFER_BYTES
+            else -> PlayerConfig.MAIN_TARGET_BUFFER_BYTES
+        }
         val wantsLongBuffer = !isLowRamDevice && requestedMaxMs > StockMaxBufferMs
-        val longBufferDivisor =
-            if (isLowMemoryDevice) PlayerConfig.SMALL_HEAP_LONG_BUFFER_HEAP_DIVISOR else PlayerConfig.LONG_BUFFER_HEAP_DIVISOR
-        val longBufferBytes =
-            (memoryClassMb.toLong() * BYTES_PER_MB / longBufferDivisor)
-                .coerceAtMost(PlayerConfig.MAX_LONG_BUFFER_BYTES.toLong())
-                .toInt()
+        val divisor = if (isLowMemoryDevice) PlayerConfig.SMALL_HEAP_LONG_BUFFER_HEAP_DIVISOR else PlayerConfig.LONG_BUFFER_HEAP_DIVISOR
+        val longBufferBytes = (memoryClassMb.toLong() * BYTES_PER_MB / divisor).coerceAtMost(PlayerConfig.MAX_LONG_BUFFER_BYTES.toLong()).toInt()
         return VideoBudget(
-            maxSafeMinMs =
-                if (isLowMemoryDevice) PlayerConfig.LOW_MEMORY_MAX_SAFE_MAIN_MIN_BUFFER_MS else PlayerConfig.MAX_SAFE_MAIN_MIN_BUFFER_MS,
-            maxSafeMaxMs = if (isLowRamDevice) PlayerConfig.LOW_MEMORY_MAX_SAFE_MAIN_BUFFER_MS else PlayerConfig.MAX_SAFE_MAIN_BUFFER_MS,
+            maxSafeMinMs = if (isLowMemoryDevice) PlayerConfig.MAX_SAFE_MAIN_MIN_BUFFER_MS else PlayerConfig.MAX_SAFE_MAIN_MIN_BUFFER_MS,
+            maxSafeMaxMs = if (isLowRamDevice) PlayerConfig.MAX_SAFE_MAIN_BUFFER_MS else PlayerConfig.MAX_SAFE_MAIN_BUFFER_MS,
             targetBufferBytes = if (wantsLongBuffer) maxOf(tierBytes, longBufferBytes) else tierBytes,
             backBufferMs = if (isConstrainedHeap) PlayerConfig.LOW_MEMORY_BACK_BUFFER_DURATION_MS else PlayerConfig.BACK_BUFFER_DURATION_MS,
         )
@@ -184,6 +202,7 @@ object LoadControlFactory {
         backBufferMs: Int,
         retainBackBufferFromKeyframe: Boolean,
         targetBufferBytes: Int,
+        prioritizeTimeOverSizeThresholds: Boolean = true,
     ): DefaultLoadControl {
         // Widen rather than throw: a profile that violates the contract should cost buffer, not a crash loop.
         val resolvedMin = maxOf(minMs, playbackMs, rebufferMs)
@@ -194,7 +213,7 @@ object LoadControlFactory {
             .setAllocator(PlayerBuffers.track(DefaultAllocator(true, PlayerConfig.ALLOCATOR_BUFFER_SIZE)))
             .setBufferDurationsMs(resolvedMin, resolvedMax, playbackMs, rebufferMs)
             .setBackBuffer(backBufferMs, retainBackBufferFromKeyframe)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(prioritizeTimeOverSizeThresholds)
             .setTargetBufferBytes(targetBufferBytes)
             .build()
     }

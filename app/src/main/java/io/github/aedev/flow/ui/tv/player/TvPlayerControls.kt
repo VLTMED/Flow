@@ -105,6 +105,8 @@ internal class TvPlayerUtilityActions(
 internal fun BoxScope.TvPlayerControls(
     visible: Boolean,
     seekOnly: Boolean,
+    edgeScrimDisabled: Boolean = false,
+    hideCenterTransportControls: Boolean = false,
     video: Video,
     isPlaying: Boolean,
     isBuffering: Boolean,
@@ -145,8 +147,11 @@ internal fun BoxScope.TvPlayerControls(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .playerEdgeScrim(ScrimEdge.Bottom, PlayerScrimEdgeGradient)
-                    .padding(
+                    .playerEdgeScrim(
+                        edge = ScrimEdge.Bottom,
+                        color = PlayerScrimEdgeGradient,
+                        disabled = edgeScrimDisabled,
+                    ).padding(
                         start = dimens.overscanHorizontal,
                         end = dimens.overscanHorizontal,
                         top =
@@ -221,7 +226,7 @@ internal fun BoxScope.TvPlayerControls(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        MediaPlaybackControls(
+                        if (!hideCenterTransportControls) MediaPlaybackControls(
                             isPlaying = isPlaying,
                             isBuffering = isBuffering,
                             onPreviousClick = playActions.onPrevious,
