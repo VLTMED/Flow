@@ -1,6 +1,7 @@
 package io.github.aedev.flow.ui.components.shared
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -35,10 +36,21 @@ class CommentThreadConnectorDirectionTest {
         val continuesBelow = mutableStateOf(true)
         rule.setContent {
             CompositionLocalProvider(LocalLayoutDirection provides direction.value) {
-                ThreadConnector(
-                    color = Color.Red,
-                    continuesBelow = continuesBelow.value,
-                    modifier = Modifier.size(width = 20.dp, height = 72.dp).testTag("thread-connector"),
+                Box(
+                    modifier =
+                        Modifier
+                            .size(width = 20.dp, height = 72.dp)
+                            .commentThreadLines(
+                                lines =
+                                    CommentThreadLines(
+                                        column = 1,
+                                        elbowFrom = 0,
+                                        through = setOf(0),
+                                        ownLine = 1.takeIf { continuesBelow.value },
+                                    ),
+                                color = Color.Red,
+                            )
+                            .testTag("thread-connector"),
                 )
             }
         }

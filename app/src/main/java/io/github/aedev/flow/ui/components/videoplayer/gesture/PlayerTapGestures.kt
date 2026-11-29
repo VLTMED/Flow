@@ -3,6 +3,7 @@ package io.github.aedev.flow.ui.components.videoplayer.gesture
 import android.os.SystemClock
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -288,6 +289,7 @@ private suspend fun PointerInputScope.detectPlayerTaps(
     isNearEdge: (Offset) -> Boolean,
     onTapWindowChange: (Boolean) -> Unit,
     onTapUp: (Offset) -> Unit,
+    onSingleTapConfirmed: () -> Unit,
     onDoubleTap: (Offset) -> Unit,
     onLongPress: (Offset) -> Boolean,
     onLongPressDrag: (Float) -> Unit,
@@ -329,7 +331,7 @@ private suspend fun PointerInputScope.detectPlayerTaps(
             } finally {
                 onTapWindowChange(false)
             }
-        if (secondUp != null) onDoubleTap(secondUp.position)
+        if (secondUp != null) onDoubleTap(secondUp.position) else onSingleTapConfirmed()
     }
 }
 

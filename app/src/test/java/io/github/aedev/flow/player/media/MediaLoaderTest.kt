@@ -220,7 +220,7 @@ class MediaLoaderTest {
     @Test
     fun `every stream URL is registered with the cache under the video id`() {
         val cache = mockk<PlayerCacheManager>(relaxed = true)
-        every { cache.getDataSourceFactory() } returns mockk<DataSource.Factory>(relaxed = true)
+        every { cache.getDataSourceFactory("vid_1") } returns mockk<DataSource.Factory>(relaxed = true)
         val itVideo = h264Format(480, 1_200_000)
         val itAudio = opusFormat(bitrate = 70_000)
 

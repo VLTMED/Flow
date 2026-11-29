@@ -52,7 +52,7 @@ object StreamProcessor {
             .asSequence()
             .filter { extractTrackLanguageKey(it) == trackKey }
             .distinctBy { stream ->
-                stream.getContent().takeIf { it.isNotBlank() }
+                stream.content.takeIf { it.isNotBlank() }
                     ?: "${AudioCodecPreference.codecKey(stream.format?.mimeType, stream.itagItem?.codec)}:${stream.averageBitrate}"
             }.sortedByDescending { it.averageBitrate }
             .toList()
@@ -72,8 +72,8 @@ object StreamProcessor {
         selectedStream: AudioStream?,
     ): Int {
         if (selectedStream == null) return -1
-        val content = selectedStream.getContent()
-        val urlMatch = streams.indexOfFirst { it.getContent() == content }
+        val content = selectedStream.content
+        val urlMatch = streams.indexOfFirst { it.content == content }
         if (urlMatch >= 0) return urlMatch
 
         val codecKey = AudioCodecPreference.codecKey(selectedStream.format?.mimeType, selectedStream.itagItem?.codec)

@@ -64,7 +64,7 @@ class LibraryShelfLongPressTest {
                 MaterialTheme {
                     Column {
                         listOf("history", "watch-later", "liked").forEach { shelf ->
-                            LibraryVideoCard(
+                            LibraryShelfVideoCard(
                                 video = video(shelf, shelf),
                                 onClick = { normalClicks++ },
                                 onLongClick = { longPresses += shelf },

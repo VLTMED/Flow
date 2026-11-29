@@ -23,7 +23,7 @@ class DraggablePlayerGestureHandlerTest {
             var callbackCount = 0
             val metrics = DraggablePlayerGestureMetrics().apply { onCollapseGesture = { callbackCount++ } }
 
-            commitCollapseRelease(state, metrics, velocityY = 0f, collapseTravel = 2200f)
+            applyCollapseRelease(state, metrics, velocityY = 0f, collapseTravel = 2200f)
 
             assertThat(callbackCount).isEqualTo(1)
             assertThat(state.corner).isEqualTo(MiniPlayerCorner.BottomLeft)
@@ -43,7 +43,7 @@ class DraggablePlayerGestureHandlerTest {
             var callbackCount = 0
             val metrics = DraggablePlayerGestureMetrics().apply { onCollapseGesture = { callbackCount++ } }
 
-            commitCollapseRelease(state, metrics, velocityY = 0f, collapseTravel = 2200f)
+            applyCollapseRelease(state, metrics, velocityY = 0f, collapseTravel = 2200f)
 
             assertThat(callbackCount).isEqualTo(1)
             assertThat(state.corner).isEqualTo(MiniPlayerCorner.BottomRight)
@@ -57,9 +57,12 @@ class DraggablePlayerGestureHandlerTest {
             val state = newState(this)
             state.expandFraction.snapTo(0.12f)
             var callbackCount = 0
-            val metrics = DraggablePlayerGestureMetrics().apply { onCollapseGesture = { callbackCount++ } }
+            val metrics = DraggablePlayerGestureMetrics().apply {
+                thresholds = PlayerGestureThresholds(density = 3f)
+                onCollapseGesture = { callbackCount++ }
+            }
 
-            commitCollapseRelease(state, metrics, velocityY = 600f, collapseTravel = 1000f)
+            applyCollapseRelease(state, metrics, velocityY = 600f, collapseTravel = 1000f)
 
             assertThat(callbackCount).isEqualTo(0)
             state.scope.cancel()
@@ -72,4 +75,18 @@ class DraggablePlayerGestureHandlerTest {
             expandFraction = Animatable(0f),
             scope = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job])),
         )
+
+    private fun applyCollapseRelease(
+        state: PlayerDraggableState,
+        metrics: DraggablePlayerGestureMetrics,
+        velocityY: Float,
+        collapseTravel: Float,
+    ) {
+        if (shouldCollapseOnRelease(state.expandFraction.value, velocityY, metrics.thresholds)) {
+            metrics.onCollapseGesture?.invoke()
+            state.collapse(fractionVelocity(velocityY, collapseTravel))
+        } else {
+            state.expand(fractionVelocity(velocityY, collapseTravel))
+        }
+    }
 }

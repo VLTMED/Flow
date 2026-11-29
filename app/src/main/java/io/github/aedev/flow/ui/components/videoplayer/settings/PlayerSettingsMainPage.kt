@@ -64,6 +64,7 @@ internal fun PlayerSettingsMainPage(
     onAutoplayToggle: (Boolean) -> Unit,
     onSkipSilenceToggle: (Boolean) -> Unit,
     onVolumeNormalizationToggle: (Boolean) -> Unit,
+    onStableVolumeToggle: (Boolean) -> Unit = {},
     onAmbientModeToggle: (Boolean) -> Unit,
     edgeScrimDisabled: Boolean,
     onEdgeScrimDisabledToggle: (Boolean) -> Unit,

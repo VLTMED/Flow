@@ -23,9 +23,9 @@ val localProperties =
     }
 
 val playerOptionsBuild = providers.gradleProperty("playerOptionsBuild").orNull.toBoolean()
-val playerOptionsVersionCode = providers.gradleProperty("playerOptionsVersionCode").orNull?.toIntOrNull() ?: 37
-require(!playerOptionsBuild || playerOptionsVersionCode > 36) {
-    "Player Options versionCode must be greater than 36."
+val playerOptionsVersionCode = providers.gradleProperty("playerOptionsVersionCode").orNull?.toIntOrNull() ?: 39
+require(!playerOptionsBuild || playerOptionsVersionCode > 38) {
+    "Player Options versionCode must be greater than 38."
 }
 val playerOptionsSigning =
     Properties().apply {

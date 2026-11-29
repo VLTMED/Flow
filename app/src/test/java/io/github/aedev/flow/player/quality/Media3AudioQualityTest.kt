@@ -6,18 +6,18 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
+import io.github.aedev.flow.innertube.models.response.PlayerResponse
 import io.github.aedev.flow.player.stream.StreamProcessor
+import io.github.aedev.flow.player.stream.model.AudioStream
+import io.github.aedev.flow.player.stream.model.AudioTrackType
+import io.github.aedev.flow.player.stream.model.ItagInfo
+import io.github.aedev.flow.player.stream.model.MediaFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.schabi.newpipe.extractor.MediaFormat
-import org.schabi.newpipe.extractor.services.youtube.ItagItem
-import org.schabi.newpipe.extractor.stream.AudioStream
-import org.schabi.newpipe.extractor.stream.AudioTrackType
-import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import java.util.Locale
 
 class Media3AudioQualityTest {
@@ -86,6 +86,20 @@ class Media3AudioQualityTest {
         assertEquals(251, Media3AudioQuality.bestOption(state)?.itag)
     }
 
+    @Test fun urlLessDrcTwinIsDroppedInFavorOfTheOrdinaryInnerTubeFormat() {
+        val normal = innerTubeAudioFormat(isDrc = false)
+        val drc = innerTubeAudioFormat(isDrc = true)
+        val state =
+            Media3AudioQuality.fromSources(
+                emptyList(),
+                listOf(normal, drc),
+                null,
+                includeUrlLessFormats = true,
+            )
+
+        assertEquals(listOf(normal), state.options.map { it.sourceFormat })
+    }
+
     @Test fun manualPreferenceRestoresByItagThenStableCodecAndBitrateFallback() {
         val aac = source(140, 128_000, "en.4", MediaFormat.M4A, "AAC")
         val opus = source(251, 160_000, "en.4", MediaFormat.WEBMA_OPUS, "Opus")
@@ -148,14 +162,13 @@ class Media3AudioQualityTest {
         val after = Media3AudioQuality.fromSources(listOf(fresh), emptyList(), fresh)
         assertEquals(before.options.single().key, after.options.single().key)
         val numericIdButNotItag =
-            AudioStream
-                .Builder()
-                .setId("99999")
-                .setContent("https://example.invalid/audio", true)
-                .setMediaFormat(MediaFormat.M4A)
-                .setAverageBitrate(128_000)
-                .setDeliveryMethod(DeliveryMethod.PROGRESSIVE_HTTP)
-                .build()
+            AudioStream(
+                id = "99999",
+                content = "https://example.invalid/audio",
+                format = MediaFormat.M4A,
+                itagItem = null,
+                averageBitrate = 128_000,
+            )
         assertNull(
             Media3AudioQuality
                 .fromSources(listOf(numericIdButNotItag), emptyList(), numericIdButNotItag)
@@ -173,24 +186,50 @@ class Media3AudioQualityTest {
         codec: String,
         url: String = "audio",
     ): AudioStream {
-        val itag =
-            ItagItem.getItag(id).apply {
-                this.codec = codec
-                this.bitrate = bitrate
-            }
-        return AudioStream
-            .Builder()
-            .setId(id.toString())
-            .setItagItem(itag)
-            .setContent("https://example.invalid/$track/$id/$url", true)
-            .setMediaFormat(format)
-            .setAverageBitrate(bitrate)
-            .setDeliveryMethod(DeliveryMethod.PROGRESSIVE_HTTP)
-            .setAudioTrackId(track)
-            .setAudioLocale(Locale.forLanguageTag(track.substringBefore('.')))
-            .setAudioTrackType(if (track.endsWith(".4")) AudioTrackType.ORIGINAL else AudioTrackType.DUBBED)
-            .build()
+        val itag = ItagInfo.forItag(id)?.apply {
+            this.codec = codec
+            this.bitrate = bitrate
+        }
+        return AudioStream(
+            id = id.toString(),
+            content = "https://example.invalid/$track/$id/$url",
+            format = format,
+            itagItem = itag,
+            averageBitrate = bitrate,
+            audioTrackId = track,
+            audioLocale = Locale.forLanguageTag(track.substringBefore('.')),
+            audioTrackType = if (track.endsWith(".4")) AudioTrackType.ORIGINAL else AudioTrackType.DUBBED,
+        )
     }
+
+    private fun innerTubeAudioFormat(isDrc: Boolean) =
+        PlayerResponse.StreamingData.Format(
+            itag = 140,
+            url = null,
+            mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+            bitrate = 128_000,
+            width = null,
+            height = null,
+            contentLength = null,
+            quality = "tiny",
+            fps = null,
+            qualityLabel = null,
+            averageBitrate = 128_000,
+            audioQuality = "AUDIO_QUALITY_MEDIUM",
+            approxDurationMs = "60000",
+            audioSampleRate = 44_100,
+            audioChannels = 2,
+            loudnessDb = null,
+            lastModified = null,
+            signatureCipher = null,
+            audioTrack =
+                PlayerResponse.StreamingData.Format.AudioTrack(
+                    displayName = "English",
+                    id = "en.4",
+                    audioIsDefault = true,
+                ),
+            isDrc = isDrc,
+        )
 
     private fun parameters() = TrackSelectionParameters.Builder().build()
 

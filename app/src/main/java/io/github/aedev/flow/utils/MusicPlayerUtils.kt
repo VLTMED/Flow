@@ -15,7 +15,6 @@ import io.github.aedev.flow.player.stream.ClientGateTracker
 import io.github.aedev.flow.player.stream.InnerTubeVideoStreamExtractor
 import io.github.aedev.flow.player.stream.PlaybackBlockedException
 import io.github.aedev.flow.player.stream.VideoUnavailableException
-import io.github.aedev.flow.player.stream.preferNonDrc
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -242,7 +241,7 @@ object MusicPlayerUtils {
         val audioFormats =
             formats
                 .filter { format -> format.audioTrack?.isAutoDubbed != true && !format.url.isNullOrEmpty() }
-                .preferNonDrc()
+                .let(::preferNonDrc)
 
         if (audioFormats.isEmpty()) {
             Log.d(TAG, "No audio formats found")
@@ -287,7 +286,7 @@ object MusicPlayerUtils {
         preferredAudioFormats(
             formats
                 .filter { format -> format.audioTrack?.isAutoDubbed != true && !format.url.isNullOrEmpty() }
-                .preferNonDrc(),
+                .let(::preferNonDrc),
             preferredAudioLanguage,
         ).distinctBy { it.itag }
             .map { format ->
@@ -359,6 +358,15 @@ object MusicPlayerUtils {
     }
 
     private const val MEDIUM_BITRATE_TARGET = 128_000
+
+    /** Prefer the ordinary representation when YouTube exposes a DRC twin. */
+    private fun preferNonDrc(formats: List<PlayerResponse.StreamingData.Format>): List<PlayerResponse.StreamingData.Format> {
+        val normalTwins =
+            formats
+                .filterNot { it.isDynamicRangeCompressed }
+                .mapTo(mutableSetOf()) { it.itag to it.audioTrack?.id }
+        return formats.filterNot { it.isDynamicRangeCompressed && (it.itag to it.audioTrack?.id) in normalTwins }
+    }
 }
 
 /** The music resolve outlived its budget; the player is told so rather than left buffering. */

@@ -2229,7 +2229,6 @@ object YouTube {
             Safe403FallbackCapture.capture(failure, safe403ClientHint(client))
             Result.failure(failure)
         }
-        }
 
     suspend fun playerWeb(
         videoId: String,
@@ -2252,7 +2251,6 @@ object YouTube {
         } catch (failure: Throwable) {
             Safe403FallbackCapture.capture(failure, safe403ClientHint(client))
             Result.failure(failure)
-        }
         }
 
     private fun safe403ClientHint(client: YouTubeClient): Safe403Client =

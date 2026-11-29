@@ -101,6 +101,7 @@ import io.github.aedev.flow.player.stream.StableVolumeVariants
 import io.github.aedev.flow.player.stream.StreamProcessor
 import io.github.aedev.flow.player.stream.VideoCodecUtils
 import io.github.aedev.flow.player.stream.model.AudioStream
+import io.github.aedev.flow.player.stream.model.AudioTrackType
 import io.github.aedev.flow.player.stream.model.StreamType
 import io.github.aedev.flow.player.stream.model.VideoStream
 import io.github.aedev.flow.player.subtitle.SubtitleAutoPolicy
@@ -3456,7 +3457,7 @@ class EnhancedPlayerManager private constructor() {
                 format.audioTrack?.id == option.sourceStream?.audioTrackId ||
                     (
                         format.audioTrack?.id.isNullOrBlank() &&
-                            option.sourceStream?.audioTrackType == org.schabi.newpipe.extractor.stream.AudioTrackType.ORIGINAL
+                            option.sourceStream?.audioTrackType == AudioTrackType.ORIGINAL
                     )
             )
         }

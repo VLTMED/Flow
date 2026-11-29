@@ -10,9 +10,8 @@ import io.github.aedev.flow.innertube.models.response.PlayerResponse
 import io.github.aedev.flow.player.stream.InnerTubeStreamBridge
 import io.github.aedev.flow.player.stream.StreamProcessor
 import io.github.aedev.flow.player.stream.VideoCodecUtils
-import io.github.aedev.flow.player.stream.preferNonDrc
-import org.schabi.newpipe.extractor.stream.AudioStream
-import org.schabi.newpipe.extractor.stream.AudioTrackType
+import io.github.aedev.flow.player.stream.model.AudioStream
+import io.github.aedev.flow.player.stream.model.AudioTrackType
 
 /** A real audio representation from extraction or a Media3 manifest. Bitrates are bits/second. */
 data class AudioQualityOption(
@@ -101,7 +100,7 @@ object Media3AudioQuality {
         val bridged = InnerTubeStreamBridge.convertAudioFormats(innerTubeFormats)
         val candidates = (streams + bridged).mapNotNull(::sourceOption).toMutableList()
         if (includeUrlLessFormats) {
-            innerTubeFormats.preferNonDrc().filter { it.url.isNullOrBlank() && it.isAudio }.forEach { format ->
+            preferNonDrc(innerTubeFormats).filter { it.url.isNullOrBlank() && it.isAudio }.forEach { format ->
                 val bitrate = (format.averageBitrate ?: format.bitrate).takeIf { it > 0 } ?: return@forEach
                 val codec =
                     codecLabel(VideoCodecUtils.codecStringFromMimeType(format.mimeType))
@@ -195,7 +194,7 @@ object Media3AudioQuality {
     private fun sourceOption(stream: AudioStream): AudioQualityOption? {
         if (stream.content.isBlank()) return null
         val bitrate = stream.averageBitrate.takeIf { it > 0 } ?: stream.bitrate.takeIf { it > 0 } ?: return null
-        val codec = codecLabel(stream.codec.orEmpty()).ifBlank { stream.getFormat()?.name.orEmpty() }
+        val codec = codecLabel(stream.codec.orEmpty()).ifBlank { stream.format?.name.orEmpty() }
         val itag = stream.itag.takeIf { it > 0 }
         return AudioQualityOption(
             key = sourceKey(sourceTrackKey(stream), itag, codec, bitrate),
@@ -248,4 +247,13 @@ object Media3AudioQuality {
         codec: String,
         bitrate: Int,
     ): String = listOf(codec.takeIf { it.isNotBlank() }, "${bitrate / 1000} kbps").filterNotNull().joinToString(" · ")
+
+    /** Prefer the ordinary representation when YouTube exposes a DRC twin. */
+    private fun preferNonDrc(formats: List<PlayerResponse.StreamingData.Format>): List<PlayerResponse.StreamingData.Format> {
+        val normalTwins =
+            formats
+                .filterNot { it.isDynamicRangeCompressed }
+                .mapTo(mutableSetOf()) { it.itag to it.audioTrack?.id }
+        return formats.filterNot { it.isDynamicRangeCompressed && (it.itag to it.audioTrack?.id) in normalTwins }
+    }
 }
